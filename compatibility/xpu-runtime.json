@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "target": {
+    "platform": "win32",
+    "architecture": "x86_64",
+    "python_abi": "cp313",
+    "gpu_target": "intel-arc-bmg"
+  },
+  "torch": {
+    "distribution": "torch",
+    "version": "2.14.1+xpu",
+    "build": "xpu",
+    "abi_minor": "2.14"
+  },
+  "protected_distributions": [
+    {
+      "distribution": "comfy-kitchen",
+      "version": "0.2.41",
+      "wheel": "comfy_kitchen-0.2.41-py3-none-any.whl",
+      "wheel_sha256": "e40deb3cfc18748e07784de84067f3864b47605aa53e729c9bb1d87b26b3f0fd"
+    },
+    {
+      "distribution": "comfy-kitchen-xpu-runtime",
+      "version": "0.2.41",
+      "wheel": "comfy_kitchen_xpu_runtime-0.2.41-py3-none-any.whl",
+      "wheel_sha256": "593c05e7be8a048c6042e0988d311faeea5d5c6284e8f7ff80b407ec310fb69d",
+      "provider": {
+        "canonical_distribution": "comfy-kitchen",
+        "canonical_version": "0.2.41",
+        "compatible_versions": ["0.2.41"],
+        "source_repository": "https://github.com/xiangyuT/comfy-kitchen-xpu",
+        "source_revision": "f0c819df483e7db89da8535b1e0d6e2f80eb91fa",
+        "source_version": "0.2.41",
+        "torch_build": "xpu",
+        "torch_version": "2.14.1+xpu",
+        "xpu_targets": ["bmg"]
+      }
+    },
+    {
+      "distribution": "omni-xpu-kernel",
+      "version": "0.2.0b4+torch214.bmg",
+      "wheel": "omni_xpu_kernel-0.2.0b4+torch214.bmg-cp313-cp313-win_amd64.whl",
+      "wheel_sha256": "5e9f3f3f42254c5a018e6b822fca2f93327f38598eba67e4a447b5d8dfe8ccd0",
+      "torch_abi_minor": "2.14",
+      "xpu_targets": ["bmg"]
+    }
+  ]
+}
