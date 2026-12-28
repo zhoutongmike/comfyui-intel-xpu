@@ -334,6 +334,15 @@ def valid_http_url(value: str) -> bool:
     return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
 
 
+def redact_url_credentials(message: str) -> str:
+    """Remove username/password information from HTTP(S) URLs in errors."""
+    return re.sub(
+        r"(?i)(https?://)[^/\\s@]+@",
+        r"\\1[REDACTED]@",
+        message,
+    )
+
+
 def obtain_release_tag(
     repo: pygit2.Repository,
     remote: pygit2.Remote,
@@ -369,7 +378,7 @@ def obtain_release_tag(
                     fetch_tag(remote, version, proxy=proxy)
                     return resolve_release_tag(repo, version)
                 except Exception as proxy_error:
-                    print(f"代理连接失败 / Proxy connection failed: {proxy_error}")
+                    print(f"代理连接失败 / Proxy connection failed: {redact_url_credentials(str(proxy_error))}")
 
         print("你也可以输入可信的 GitHub 加速仓库完整 URL。")
         print("You may also enter a full GitHub mirror repository URL from a trusted provider.")
@@ -392,13 +401,13 @@ def obtain_release_tag(
             except Exception as mirror_error:
                 raise RuntimeError(
                     "Unable to fetch the release from GitHub or the supplied mirror. "
-                    f"Mirror error: {mirror_error}"
+                    f"Mirror error: {redact_url_credentials(str(mirror_error))}"
                 ) from mirror_error
 
         raise RuntimeError(
             "GitHub fetch was cancelled or could not be completed. "
             "No source files were changed.\n"
-            f"Initial network error: {direct_error}"
+            f"Initial network error: {redact_url_credentials(str(direct_error))}"
         ) from direct_error
 
 
