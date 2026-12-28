@@ -39,6 +39,7 @@ def plan():
             "version": "0.6.3",
             "artifact_sha256": "a" * 64,
             "artifact_url": "https://example.invalid/comfy_aimdo-0.6.3-py3-none-any.whl",
+            "artifact_filename": "comfy_aimdo-0.6.3-py3-none-any.whl",
             "previous_version": "0.6.2",
             "previous_artifact_sha256": "c" * 64,
         }, {
@@ -46,6 +47,7 @@ def plan():
             "version": "1.0",
             "artifact_sha256": "b" * 64,
             "artifact_url": "https://example.invalid/new_helper-1.0-py3-none-any.whl",
+            "artifact_filename": "new_helper-1.0-py3-none-any.whl",
             "previous_version": None,
             "previous_artifact_sha256": None,
         }],
