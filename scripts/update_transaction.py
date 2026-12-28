@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from email.parser import Parser
 from pathlib import Path
@@ -351,6 +352,19 @@ def write_transaction_journal(
         }
         for name, filename, digest in (rollback_artifacts or [])
     ]
+
+    # Reserve the journal path atomically. A completed or interrupted prior
+    # transaction must never be silently replaced by a new transaction.
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError as exc:
+        raise RuntimeError(
+            f"Transaction journal already exists; refusing to overwrite it: {path}"
+        ) from exc
+    else:
+        os.close(descriptor)
+
     _write_journal_payload(path, payload)
 
 
