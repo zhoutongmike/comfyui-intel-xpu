@@ -6,6 +6,7 @@ ComfyUI, Git worktrees, or a real Python environment.
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable
 
@@ -22,6 +23,50 @@ _ROLLBACK_PHASES = {
     "dependencies_rolled_back",
     "rolling_back_source",
 }
+
+
+
+class TransactionLockError(RuntimeError):
+    """Raised when another process already owns this transaction lock."""
+
+
+@contextmanager
+def _transaction_lock(journal_path: Path):
+    """Hold an OS-level, non-blocking exclusive lock for one transaction journal."""
+    lock_path = journal_path.with_name(journal_path.name + ".lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    stream = lock_path.open("a+b")
+    locked = False
+    try:
+        # msvcrt.locking locks a byte range and requires that byte to exist.
+        if lock_path.stat().st_size == 0:
+            stream.seek(0)
+            stream.write(b"\\0")
+            stream.flush()
+        stream.seek(0)
+        try:
+            if __import__("os").name == "nt":
+                import msvcrt
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            locked = True
+        except (OSError, BlockingIOError) as exc:
+            raise TransactionLockError(
+                f"Another update or recovery process holds the transaction lock: {lock_path}"
+            ) from exc
+        yield
+    finally:
+        if locked:
+            if __import__("os").name == "nt":
+                import msvcrt
+                stream.seek(0)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+        stream.close()
 
 
 def _record_failure(path: Path, error: BaseException) -> None:
@@ -76,17 +121,12 @@ def _recovery_state(journal: dict) -> tuple[bool, bool]:
     )
 
 
-def recover_transaction(
+def _recover_transaction_locked(
     journal_path: Path,
     rollback_dependencies: Operation,
     rollback_source: Operation,
 ) -> str:
-    """Resume rollback from the last durable phase recorded in the journal.
-
-    If a process dies after a callback succeeds but before its completion phase
-    is persisted, that callback can be retried and therefore must be idempotent.
-    A durable completed phase is never repeated.
-    """
+    """Resume rollback while the caller holds the transaction lock."""
     journal = load_transaction_journal(journal_path)
     phase = journal["phase"]
     if phase == "verified":
@@ -131,6 +171,21 @@ def recover_transaction(
         raise
 
 
+
+def recover_transaction(
+    journal_path: Path,
+    rollback_dependencies: Operation,
+    rollback_source: Operation,
+) -> str:
+    """Acquire exclusive ownership, then resume interrupted transaction rollback."""
+    with _transaction_lock(journal_path):
+        return _recover_transaction_locked(
+            journal_path,
+            rollback_dependencies=rollback_dependencies,
+            rollback_source=rollback_source,
+        )
+
+
 def run_transaction(
     journal_path: Path,
     plan: dict,
@@ -143,7 +198,34 @@ def run_transaction(
     rollback_artifacts: list[tuple[str, str, str]] | None = None,
     metadata: dict | None = None,
 ) -> str:
-    """Execute source + dependency update as one journaled transaction."""
+    """Execute source + dependency update under an exclusive transaction lock."""
+    with _transaction_lock(journal_path):
+        return _run_transaction_locked(
+            journal_path,
+            plan,
+            source_update=source_update,
+            dependency_install=dependency_install,
+            verify=verify,
+            rollback_dependencies=rollback_dependencies,
+            rollback_source=rollback_source,
+            rollback_artifacts=rollback_artifacts,
+            metadata=metadata,
+        )
+
+
+def _run_transaction_locked(
+    journal_path: Path,
+    plan: dict,
+    *,
+    source_update: Operation,
+    dependency_install: Operation,
+    verify: Operation,
+    rollback_dependencies: Operation,
+    rollback_source: Operation,
+    rollback_artifacts: list[tuple[str, str, str]] | None = None,
+    metadata: dict | None = None,
+) -> str:
+    """Execute source + dependency update while the caller holds the lock."""
     write_transaction_journal(
         journal_path,
         plan,
@@ -175,7 +257,7 @@ def run_transaction(
                 f"Do not retry automatically; inspect the environment and journal: {journal_path}"
             ) from exc
         try:
-            recover_transaction(
+            _recover_transaction_locked(
                 journal_path,
                 rollback_dependencies=rollback_dependencies,
                 rollback_source=rollback_source,
