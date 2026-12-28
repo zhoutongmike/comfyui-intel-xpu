@@ -148,9 +148,20 @@ def collect_tracked_paths(
 def scan_ignored_paths(
     repo: pygit2.Repository,
     worktree_root: Path,
+    current_tracked_paths: set[str],
 ) -> list[str]:
-    """Recursively find ignored paths without descending into ignored directories."""
+    """Find ignored user files, traversing ignored directories safely.
+
+    Git may force-track placeholder files inside directories ignored by
+    .gitignore. Such tracked files are not user data that checkout would
+    unexpectedly overwrite, so exclude exact paths already tracked by the
+    current commit. Continue walking ignored directories to find genuinely
+    ignored, untracked files beneath them.
+    """
     ignored_paths: list[str] = []
+    current_tracked = {
+        normalize_repo_path(path) for path in current_tracked_paths
+    }
 
     def raise_walk_error(error: OSError) -> None:
         raise RuntimeError(
@@ -181,13 +192,17 @@ def scan_ignored_paths(
                     f"Cannot determine whether path is ignored: {relative}"
                 ) from exc
 
-            if is_ignored:
-                ignored_paths.append(relative + "/")
-            elif full_path.is_symlink() or full_path.is_junction():
+            if full_path.is_symlink() or full_path.is_junction():
                 # Do not follow directory symlinks or Windows junctions.
+                # Treat an ignored link itself as a user path, unless tracked.
+                if is_ignored and normalize_repo_path(relative) not in current_tracked:
+                    ignored_paths.append(relative)
                 continue
-            else:
-                remaining_dirs.append(name)
+
+            # Do not record an ignored directory as one giant conflict. Its
+            # contents must be inspected individually to distinguish tracked
+            # placeholders from ignored user files.
+            remaining_dirs.append(name)
 
         dirs[:] = remaining_dirs
 
@@ -197,12 +212,17 @@ def scan_ignored_paths(
 
             relative = (current_path / name).relative_to(worktree_root).as_posix()
             try:
-                if repo.path_is_ignored(relative):
-                    ignored_paths.append(relative)
+                is_ignored = repo.path_is_ignored(relative)
             except Exception as exc:
                 raise RuntimeError(
                     f"Cannot determine whether path is ignored: {relative}"
                 ) from exc
+
+            if (
+                is_ignored
+                and normalize_repo_path(relative) not in current_tracked
+            ):
+                ignored_paths.append(relative)
 
     return sorted(set(ignored_paths), key=str.casefold)
 
@@ -252,13 +272,13 @@ def ensure_no_ignored_path_conflicts(
     target_commit: pygit2.Commit,
 ) -> None:
     """Reject updates that could overwrite ignored data during checkout or rollback."""
-    ignored_paths = scan_ignored_paths(repo, worktree_root)
-    if not ignored_paths:
-        print("Ignored-path safety check: no ignored files or directories found.")
-        return
-
     current_paths = collect_tracked_paths(repo, old_commit.tree)
     target_paths = collect_tracked_paths(repo, target_commit.tree)
+    ignored_paths = scan_ignored_paths(repo, worktree_root, current_paths)
+    if not ignored_paths:
+        print("Ignored-path safety check: no ignored, untracked files found.")
+        return
+
     current_index = build_tracked_path_index(current_paths)
     target_index = build_tracked_path_index(target_paths)
 
