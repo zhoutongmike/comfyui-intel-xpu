@@ -209,6 +209,9 @@ class PipResolverIntegrationTests(unittest.TestCase):
         plan = build_transaction_plan(
             report, installed_versions, {"comfy-aimdo": old_digest}
         )
+        # The runtime plan entry point attaches this environment snapshot;
+        # this test uses the pure planner directly, so provide the same field.
+        plan["installed_versions"] = installed_versions
         self.assertEqual(plan["rollback_blockers"], [])
         self.assertIn(
             "comfy-aimdo",
