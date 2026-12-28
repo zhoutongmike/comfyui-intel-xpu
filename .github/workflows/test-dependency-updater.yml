@@ -14,7 +14,9 @@ on:
   pull_request:
     paths:
       - "scripts/dependency_update.py"
+      - "scripts/update_transaction.py"
       - "tests/test_dependency_update.py"
+      - "tests/test_update_transaction.py"
       - "tests/test_pip_resolver.py"
       - ".github/workflows/test-dependency-updater.yml"
   workflow_dispatch:
