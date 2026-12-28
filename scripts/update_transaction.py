@@ -397,6 +397,9 @@ def write_transaction_journal(
         for name, filename, digest in (rollback_artifacts or [])
     ]
 
+    # Validate the complete candidate before publishing the initial record.
+    _validate_transaction_journal_payload(payload)
+
     # Publish the complete initial journal atomically without replacing an
     # existing transaction record.
     try:
