@@ -337,8 +337,8 @@ def valid_http_url(value: str) -> bool:
 def redact_url_credentials(message: str) -> str:
     """Remove username/password information from HTTP(S) URLs in errors."""
     return re.sub(
-        r"(?i)(https?://)[^/\\s@]+@",
-        r"\\1[REDACTED]@",
+        r"(?i)(https?://)[^/\s@]+@",
+        r"\1[REDACTED]@",
         message,
     )
 
