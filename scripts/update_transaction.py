@@ -48,7 +48,7 @@ def _artifact_filename(url: str) -> str:
     if parsed.scheme not in {"https", "http", "file"}:
         raise RuntimeError(f"Unsupported package artifact URL scheme: {parsed.scheme!r}")
     filename = Path(unquote(parsed.path)).name
-    if not filename or filename in {".", ".."} or "\\\\" in filename or "/" in filename:
+    if not filename or filename in {".", ".."} or "\\" in filename or "/" in filename:
         raise RuntimeError(f"Package artifact URL has an unsafe filename: {url}")
     return filename
 
@@ -156,7 +156,7 @@ def verify_install_artifacts(plan: dict, artifact_dir: Path) -> list[tuple[str, 
     verified: list[tuple[str, str]] = []
     for item in plan.get("install", []):
         filename = item["artifact_filename"]
-        if Path(filename).name != filename or "\\\\" in filename:
+        if Path(filename).name != filename or "\\" in filename:
             raise RuntimeError(f"Unsafe target artifact filename: {filename}")
         path = artifact_dir / filename
         if not path.is_file():
