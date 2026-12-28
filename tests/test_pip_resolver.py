@@ -149,7 +149,7 @@ class PipResolverIntegrationTests(unittest.TestCase):
     def test_keeps_xpu_packages_installed_and_plans_official_update(self):
         report_path = self.root / "report.json"
         result = self._dry_run(
-            "comfy-aimdo>=0.6.0\nxpu-indirect-probe==1.0",
+            "comfy-aimdo>=0.6.3\nxpu-indirect-probe==1.0",
             report_path,
         )
         self.assertEqual(result.returncode, 0, result.stdout)
