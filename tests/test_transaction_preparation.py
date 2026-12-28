@@ -38,10 +38,16 @@ def plan():
             "name": "comfy-aimdo",
             "version": "0.6.3",
             "artifact_sha256": "a" * 64,
+            "artifact_url": "https://example.invalid/comfy_aimdo-0.6.3-py3-none-any.whl",
+            "previous_version": "0.6.2",
+            "previous_artifact_sha256": "c" * 64,
         }, {
             "name": "new-helper",
             "version": "1.0",
             "artifact_sha256": "b" * 64,
+            "artifact_url": "https://example.invalid/new_helper-1.0-py3-none-any.whl",
+            "previous_version": None,
+            "previous_artifact_sha256": None,
         }],
         "rollback_requirements": ["comfy-aimdo==0.6.2"],
         "rollback_blockers": [],
@@ -84,11 +90,12 @@ class TransactionPreparationTests(unittest.TestCase):
             )
             self.assertEqual(
                 target.read_text(encoding="utf-8"),
-                "comfy-aimdo==0.6.3\nnew-helper==1.0\n",
+                "comfy-aimdo @ https://example.invalid/comfy_aimdo-0.6.3-py3-none-any.whl --hash=sha256:" + "a" * 64 + "\n"
+                "new-helper @ https://example.invalid/new_helper-1.0-py3-none-any.whl --hash=sha256:" + "b" * 64 + "\n",
             )
             self.assertEqual(
                 rollback.read_text(encoding="utf-8"),
-                "comfy-aimdo==0.6.2\n",
+                "comfy-aimdo==0.6.2 --hash=sha256:" + "c" * 64 + "\n",
             )
 
     def test_dry_run_command_does_not_install(self):
@@ -109,6 +116,7 @@ class TransactionPreparationTests(unittest.TestCase):
         )
         self.assertIn("--only-binary=:all:", download)
         self.assertIn("--no-deps", download)
+        self.assertIn("--require-hashes", download)
         self.assertIn("--no-index", install)
         self.assertIn("--no-deps", install)
 
@@ -121,6 +129,7 @@ class TransactionPreparationTests(unittest.TestCase):
         self.assertIn("new-helper", commands[0])
         self.assertEqual(commands[1][3], "install")
         self.assertIn("--force-reinstall", commands[1])
+        self.assertIn("--require-hashes", commands[1])
 
     def test_noop_plan_has_no_install_or_rollback_commands(self):
         value = plan()
