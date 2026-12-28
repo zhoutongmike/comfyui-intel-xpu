@@ -21,6 +21,7 @@ Operation = Callable[[], object]
 def _record_failure(path: Path, error: BaseException) -> None:
     try:
         payload = load_transaction_journal(path)
+        payload["failed_phase"] = payload.get("phase")
         payload["last_error"] = f"{type(error).__name__}: {error}"
         # A failed rollback remains recoverable on the next invocation.
         payload["phase"] = "rollback_failed"
@@ -49,19 +50,23 @@ def recover_transaction(
     """
     journal = load_transaction_journal(journal_path)
     phase = journal["phase"]
+    failed_phase = journal.get("failed_phase")
     if phase == "verified":
         return "verified"
     if phase == "rolled_back":
         return "rolled_back"
 
-    dependency_may_have_changed = phase in {
+    effective_phase = failed_phase if phase == "rollback_failed" else phase
+    if effective_phase == "prepared":
+        transition_transaction_journal(journal_path, "rolled_back")
+        return "rolled_back"
+
+    dependency_may_have_changed = effective_phase in {
         "dependencies_installing",
         "dependencies_installed",
         "verifying",
         "rolling_back_dependencies",
         "dependencies_rolled_back",
-        "rolling_back_source",
-        "rollback_failed",
     }
 
     try:
