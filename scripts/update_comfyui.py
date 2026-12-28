@@ -7,6 +7,7 @@ This updater intentionally does not install requirements.txt or run pip.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import sys
 from datetime import datetime
@@ -106,6 +107,150 @@ def ensure_no_tracked_changes(repo: pygit2.Repository) -> None:
             f"{preview}{suffix}\n"
             "Commit or revert these changes yourself, then run the updater again."
         )
+
+
+def normalize_repo_path(path: str) -> str:
+    """Normalize Git paths for Windows case-insensitive comparisons."""
+    return path.replace("\\", "/").strip("/").casefold()
+
+
+def paths_conflict(ignored_path: str, tracked_path: str) -> bool:
+    """Return whether two paths overlap as files or directory prefixes."""
+    ignored = normalize_repo_path(ignored_path)
+    tracked = normalize_repo_path(tracked_path)
+
+    return (
+        ignored == tracked
+        or ignored.startswith(tracked + "/")
+        or tracked.startswith(ignored + "/")
+    )
+
+
+def collect_tracked_paths(
+    repo: pygit2.Repository,
+    tree: pygit2.Tree,
+    prefix: str = "",
+) -> set[str]:
+    """Collect every tracked file, symlink, and submodule path in a tree."""
+    paths: set[str] = set()
+
+    for entry in tree:
+        path = f"{prefix}/{entry.name}" if prefix else entry.name
+        if entry.type == pygit2.GIT_OBJECT_TREE:
+            subtree = repo[entry.id]
+            paths.update(collect_tracked_paths(repo, subtree, path))
+        else:
+            paths.add(path)
+
+    return paths
+
+
+def scan_ignored_paths(
+    repo: pygit2.Repository,
+    worktree_root: Path,
+) -> list[str]:
+    """Recursively find ignored paths without descending into ignored directories."""
+    ignored_paths: list[str] = []
+
+    def raise_walk_error(error: OSError) -> None:
+        raise RuntimeError(
+            f"Cannot completely scan the ComfyUI working tree: {error}"
+        ) from error
+
+    for current, dirs, files in os.walk(
+        worktree_root,
+        topdown=True,
+        followlinks=False,
+        onerror=raise_walk_error,
+    ):
+        current_path = Path(current)
+        remaining_dirs: list[str] = []
+
+        for name in dirs:
+            # Skip only the repository's administrative directory at its root.
+            if current_path == worktree_root and name.casefold() == ".git":
+                continue
+
+            full_path = current_path / name
+            relative = full_path.relative_to(worktree_root).as_posix()
+
+            try:
+                is_ignored = repo.path_is_ignored(relative)
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Cannot determine whether path is ignored: {relative}"
+                ) from exc
+
+            if is_ignored:
+                ignored_paths.append(relative + "/")
+            elif full_path.is_symlink():
+                # Do not follow directory symlinks or junction-like links.
+                continue
+            else:
+                remaining_dirs.append(name)
+
+        dirs[:] = remaining_dirs
+
+        for name in files:
+            if current_path == worktree_root and name.casefold() == ".git":
+                continue
+
+            full_path = current_path / name
+            relative = full_path.relative_to(worktree_root).as_posix()
+
+            try:
+                if repo.path_is_ignored(relative):
+                    ignored_paths.append(relative)
+            except Exception as exc:
+                raise RuntimeError(
+                    f"Cannot determine whether path is ignored: {relative}"
+                ) from exc
+
+    return sorted(set(ignored_paths), key=str.casefold)
+
+
+def ensure_no_ignored_path_conflicts(
+    repo: pygit2.Repository,
+    worktree_root: Path,
+    old_commit: pygit2.Commit,
+    target_commit: pygit2.Commit,
+) -> None:
+    """Reject updates that could overwrite ignored data during checkout or rollback."""
+    ignored_paths = scan_ignored_paths(repo, worktree_root)
+    if not ignored_paths:
+        print("Ignored-path safety check: no ignored files or directories found.")
+        return
+
+    current_paths = collect_tracked_paths(repo, old_commit.tree)
+    target_paths = collect_tracked_paths(repo, target_commit.tree)
+
+    conflicts: list[tuple[str, str, str]] = []
+    for ignored_path in ignored_paths:
+        for commit_name, tracked_paths in (
+            ("current", current_paths),
+            ("target", target_paths),
+        ):
+            for tracked_path in tracked_paths:
+                if paths_conflict(ignored_path, tracked_path):
+                    conflicts.append((ignored_path, commit_name, tracked_path))
+
+    if conflicts:
+        preview = "\\n".join(
+            f"  - ignored: {ignored_path} | {commit_name} commit tracks: {tracked_path}"
+            for ignored_path, commit_name, tracked_path in conflicts[:20]
+        )
+        suffix = "\\n  ..." if len(conflicts) > 20 else ""
+        raise RuntimeError(
+            "Ignored files or directories conflict with paths in the current or "
+            "target ComfyUI commit. The update was stopped to protect user data.\\n"
+            f"{preview}{suffix}\\n"
+            "Move or back up the conflicting ignored data yourself, then run the updater again."
+        )
+
+    print(
+        f"Ignored-path safety check: {len(ignored_paths)} ignored path(s), "
+        "no conflicts with current or target commit."
+    )
 
 
 def create_backup_branch(repo: pygit2.Repository, old_commit: pygit2.Commit) -> str:
@@ -276,6 +421,10 @@ def run() -> int:
     # Network access happens before creating a backup branch or touching the worktree.
     # A failed fetch must never trigger a source rollback.
     target_commit = obtain_release_tag(repo, remote, target_version)
+
+    # Check both revisions before creating a rollback branch or touching the worktree.
+    # FORCE rollback can overwrite ignored files if either tree tracks an overlapping path.
+    ensure_no_ignored_path_conflicts(repo, comfyui_dir, old_commit, target_commit)
 
     backup_branch = create_backup_branch(repo, old_commit)
     print(f"Rollback branch created: {backup_branch}")
