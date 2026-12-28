@@ -8,6 +8,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from scripts.update_transaction import (
     build_transaction_plan,
+    build_transaction_plan_from_environment,
     load_transaction_journal,
     verify_install_artifacts,
     verify_rollback_artifacts,
@@ -210,6 +211,81 @@ class TransactionPlanTests(unittest.TestCase):
             self.assertEqual(load_transaction_journal(path)["phase"], "rolling_back")
             with self.assertRaisesRegex(RuntimeError, "Invalid transaction phase"):
                 write_transaction_journal(path, plan, phase="finished")
+
+
+class EnvironmentTransactionIntegrationTests(unittest.TestCase):
+    def test_collects_environment_provenance_into_plan(self):
+        import json
+        from dataclasses import dataclass
+
+        @dataclass
+        class FakeDistribution:
+            name: str
+            version: str
+            direct_url: str | None = None
+
+            @property
+            def metadata(self):
+                return {"Name": self.name}
+
+            def read_text(self, filename):
+                return self.direct_url if filename == "direct_url.json" else None
+
+        original_hash = "f" * 64
+        direct_url = json.dumps({
+            "url": "file:///original/comfy_aimdo.whl",
+            "archive_info": {"hashes": {"sha256": original_hash}},
+        })
+        target = make_wheel_bytes("comfy-aimdo", "0.6.3")
+        plan = build_transaction_plan_from_environment(
+            {"install": [report_entry("comfy-aimdo", "0.6.3", "aimdo.whl", target)]},
+            distributions=[
+                FakeDistribution("Comfy_Aimdo", "0.6.2", direct_url),
+                FakeDistribution("torch", "2.14.1+xpu"),
+            ],
+        )
+
+        self.assertEqual(plan["rollback_requirements"], ["comfy-aimdo==0.6.2"])
+        self.assertEqual(plan["rollback_blockers"], [])
+        self.assertEqual(
+            plan["install"][0]["previous_artifact_sha256"],
+            original_hash,
+        )
+        self.assertEqual(
+            plan["installed_provenance"]["comfy-aimdo"]["archive_sha256"],
+            original_hash,
+        )
+        self.assertEqual(
+            plan["installed_provenance"]["torch"]["status"],
+            "missing_direct_url",
+        )
+
+    def test_missing_provenance_flows_into_rollback_blocker(self):
+        from dataclasses import dataclass
+
+        @dataclass
+        class FakeDistribution:
+            name: str
+            version: str
+
+            @property
+            def metadata(self):
+                return {"Name": self.name}
+
+            def read_text(self, filename):
+                return None
+
+        target = make_wheel_bytes("comfy-aimdo", "0.6.3")
+        plan = build_transaction_plan_from_environment(
+            {"install": [report_entry("comfy-aimdo", "0.6.3", "aimdo.whl", target)]},
+            distributions=[FakeDistribution("comfy-aimdo", "0.6.2")],
+        )
+
+        self.assertEqual(plan["rollback_blockers"], ["comfy-aimdo"])
+        self.assertEqual(
+            plan["installed_provenance"]["comfy-aimdo"]["status"],
+            "missing_direct_url",
+        )
 
 
 if __name__ == "__main__":
