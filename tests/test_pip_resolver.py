@@ -14,7 +14,11 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from scripts.transaction_preparation import write_artifact_requirement_files, build_pip_download_command
-from scripts.update_transaction import (\n    build_transaction_plan,\n    verify_install_artifacts,\n    verify_rollback_artifacts,\n)
+from scripts.update_transaction import (
+    build_transaction_plan,
+    verify_install_artifacts,
+    verify_rollback_artifacts,
+)
 
 
 def build_wheel(wheelhouse: Path, name: str, version: str, requires=()) -> Path:
