@@ -6,10 +6,15 @@ import json
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 import venv
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
+
+from scripts.transaction_preparation import write_artifact_requirement_files, build_pip_download_command
+from scripts.update_transaction import build_transaction_plan, verify_install_artifacts
 
 
 def build_wheel(wheelhouse: Path, name: str, version: str, requires=()) -> Path:
@@ -108,6 +113,7 @@ class PipResolverIntegrationTests(unittest.TestCase):
             "comfy-kitchen==0.2.41",
             "comfy-kitchen-xpu-runtime==0.2.41",
             "omni-xpu-kernel==0.2.0b4+torch214.bmg",
+            "comfy-aimdo==0.6.2",
         )
 
     def tearDown(self):
@@ -159,6 +165,95 @@ class PipResolverIntegrationTests(unittest.TestCase):
         self.assertNotIn("comfy-kitchen", planned)
         self.assertNotIn("comfy-kitchen-xpu-runtime", planned)
         self.assertNotIn("omni-xpu-kernel", planned)
+
+
+    def test_report_to_hash_locked_download_and_artifact_verification(self):
+        # Serve the temporary wheelhouse over HTTP so pip's report contains
+        # ordinary HTTP artifact URLs, matching an index/find-links update.
+        handler = lambda *args, **kwargs: SimpleHTTPRequestHandler(
+            *args, directory=str(self.wheelhouse), **kwargs
+        )
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(thread.join, timeout=5)
+
+        base_url = f"http://127.0.0.1:{server.server_port}/"
+        report_path = self.root / "end-to-end-report.json"
+        requirements = self.root / "end-to-end-requirements.txt"
+        requirements.write_text(
+            "comfy-aimdo>=0.6.0\\n"
+            "xpu-indirect-probe==1.0\\n",
+            encoding="utf-8",
+        )
+        result = self._run(
+            "install", "--dry-run", "--report", str(report_path),
+            "--find-links", base_url, "--find-links", str(self.wheelhouse),
+            "-r", str(requirements), "-c", str(self.constraints),
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        old_aimdo = self.wheelhouse / "comfy_aimdo-0.6.2-py3-none-any.whl"
+        old_digest = hashlib.sha256(old_aimdo.read_bytes()).hexdigest()
+        installed_versions = {
+            "torch": "2.14.1+xpu",
+            "comfy-kitchen": "0.2.41",
+            "comfy-kitchen-xpu-runtime": "0.2.41",
+            "omni-xpu-kernel": "0.2.0b4+torch214.bmg",
+            "comfy-aimdo": "0.6.2",
+        }
+        plan = build_transaction_plan(
+            report, installed_versions, {"comfy-aimdo": old_digest}
+        )
+        self.assertEqual(plan["rollback_blockers"], [])
+        self.assertIn(
+            "comfy-aimdo",
+            {item["name"] for item in plan["install"]},
+        )
+        self.assertNotIn(
+            "torch",
+            {item["name"] for item in plan["install"]},
+        )
+
+        runtime_manifest = {
+            "torch": {"distribution": "torch", "version": "2.14.1+xpu"},
+            "protected_distributions": [
+                {"distribution": "comfy-kitchen", "version": "0.2.41"},
+                {"distribution": "comfy-kitchen-xpu-runtime", "version": "0.2.41"},
+                {"distribution": "omni-xpu-kernel", "version": "0.2.0b4+torch214.bmg"},
+            ],
+        }
+        target_file, rollback_file = write_artifact_requirement_files(
+            plan, runtime_manifest, self.root / "staging"
+        )
+        self.assertTrue(rollback_file.is_file())
+
+        artifact_dir = self.root / "downloaded-artifacts"
+        artifact_dir.mkdir()
+        command = build_pip_download_command(
+            self.python, target_file, artifact_dir
+        )
+        downloaded = subprocess.run(
+            command, text=True, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, check=False,
+        )
+        self.assertEqual(downloaded.returncode, 0, downloaded.stdout)
+
+        verified = verify_install_artifacts(plan, artifact_dir)
+        self.assertEqual(
+            {name for name, _digest in verified},
+            {item["name"] for item in plan["install"]},
+        )
+        for name, digest in verified:
+            expected = next(
+                item["artifact_sha256"] for item in plan["install"]
+                if item["name"] == name
+            )
+            self.assertEqual(digest, expected)
 
     def test_stops_when_indirect_dependency_conflicts_with_xpu_pin(self):
         report_path = self.root / "conflict-report.json"
