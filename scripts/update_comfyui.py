@@ -24,7 +24,7 @@ OFFICIAL_REMOTE_URLS = {
     "ssh://git@github.com/Comfy-Org/ComfyUI.git",
 }
 VERSION_PATTERN = re.compile(r'^\s*__version__\s*=\s*["\']([^"\']+)["\']', re.MULTILINE)
-TAG_PATTERN = re.compile(r"^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
+TAG_PATTERN = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 
 TRACKED_CHANGE_FLAGS = (
     pygit2.GIT_STATUS_INDEX_NEW
