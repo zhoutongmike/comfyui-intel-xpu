@@ -207,30 +207,40 @@ def scan_ignored_paths(
     return sorted(set(ignored_paths), key=str.casefold)
 
 
-def find_conflicting_tracked_path(
-    ignored_path: str,
+def build_tracked_path_index(
     tracked_paths: set[str],
-) -> str | None:
-    """Find one tracked path overlapping an ignored path in O(log n) time."""
+) -> tuple[dict[str, str], list[str]]:
+    """Build a case-insensitive lookup index once per Git tree."""
     normalized = {
         normalize_repo_path(path): path
         for path in tracked_paths
     }
-    ordered = sorted(normalized)
+    return normalized, sorted(normalized)
+
+
+def find_conflicting_tracked_path(
+    ignored_path: str,
+    normalized_paths: dict[str, str],
+    ordered_paths: list[str],
+) -> str | None:
+    """Find one tracked path overlapping an ignored path using indexed lookups."""
     ignored = normalize_repo_path(ignored_path)
 
     # Check the ignored path itself and every tracked-file ancestor.
     parts = ignored.split("/")
     for index in range(1, len(parts) + 1):
         candidate = "/".join(parts[:index])
-        if candidate in normalized:
-            return normalized[candidate]
+        if candidate in normalized_paths:
+            return normalized_paths[candidate]
 
     # Check whether a tracked path exists below the ignored path.
     descendant_prefix = ignored + "/"
-    position = bisect_left(ordered, descendant_prefix)
-    if position < len(ordered) and ordered[position].startswith(descendant_prefix):
-        return normalized[ordered[position]]
+    position = bisect_left(ordered_paths, descendant_prefix)
+    if (
+        position < len(ordered_paths)
+        and ordered_paths[position].startswith(descendant_prefix)
+    ):
+        return normalized_paths[ordered_paths[position]]
 
     return None
 
@@ -249,15 +259,17 @@ def ensure_no_ignored_path_conflicts(
 
     current_paths = collect_tracked_paths(repo, old_commit.tree)
     target_paths = collect_tracked_paths(repo, target_commit.tree)
+    current_index = build_tracked_path_index(current_paths)
+    target_index = build_tracked_path_index(target_paths)
 
     conflicts: list[tuple[str, str, str]] = []
     for ignored_path in ignored_paths:
-        for commit_name, tracked_paths in (
-            ("current", current_paths),
-            ("target", target_paths),
+        for commit_name, path_index in (
+            ("current", current_index),
+            ("target", target_index),
         ):
             tracked_path = find_conflicting_tracked_path(
-                ignored_path, tracked_paths
+                ignored_path, path_index[0], path_index[1]
             )
             if tracked_path is not None:
                 conflicts.append((ignored_path, commit_name, tracked_path))
