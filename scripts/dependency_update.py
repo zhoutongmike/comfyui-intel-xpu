@@ -6,6 +6,7 @@ download staging, installation, verification, and rollback.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -154,6 +155,54 @@ def build_constraints(
         pins[normalized] = version
 
     return "".join(f"{name}=={pins[name]}\n" for name in sorted(pins))
+
+
+
+def verify_protected_wheels(manifest: dict, wheels_dir: Path) -> list[tuple[str, str]]:
+    """Verify every protected wheel staged for installation against its manifest hash."""
+    verified: list[tuple[str, str]] = []
+    for item in manifest["protected_distributions"]:
+        wheel_path = wheels_dir / item["wheel"]
+        if not wheel_path.is_file():
+            raise RuntimeError(f"Required protected wheel is missing: {wheel_path}")
+
+        digest = hashlib.sha256()
+        try:
+            with wheel_path.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(chunk)
+        except OSError as exc:
+            raise RuntimeError(f"Cannot read protected wheel: {wheel_path}") from exc
+
+        actual = digest.hexdigest()
+        expected = item["wheel_sha256"]
+        if actual != expected:
+            raise RuntimeError(
+                f"SHA256 mismatch for {item['distribution']}: "
+                f"expected {expected}, found {actual}"
+            )
+        verified.append((item["distribution"], actual))
+    return verified
+
+
+def verify_installed_versions(
+    manifest: dict,
+    installed_versions: dict[str, str],
+) -> list[str]:
+    """Compare normalized installed distribution versions with the manifest pins."""
+    expected = protected_versions(manifest)
+    normalized_installed = {
+        canonicalize_name(name): version
+        for name, version in installed_versions.items()
+    }
+    errors: list[str] = []
+    for name, version in expected.items():
+        actual = normalized_installed.get(name)
+        if actual != version:
+            errors.append(
+                f"{name}: expected {version}, found {actual if actual is not None else 'not installed'}"
+            )
+    return errors
 
 
 def write_requirement_plan(
