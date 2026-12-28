@@ -359,12 +359,14 @@ def transition_transaction_journal(
     phase: str,
     updates: dict | None = None,
 ) -> dict:
-    """Persist one validated phase transition without discarding journal data."""
+    """Persist a validated phase transition or same-phase journal update."""
     if phase not in TRANSACTION_PHASES:
         raise RuntimeError(f"Invalid transaction phase: {phase}")
     payload = load_transaction_journal(path)
     current = payload["phase"]
-    if phase not in TRANSACTION_TRANSITIONS[current]:
+    # Same-phase updates are needed to durably attach recovery evidence before
+    # invoking rollback callbacks. They do not advance the state machine.
+    if phase != current and phase not in TRANSACTION_TRANSITIONS[current]:
         raise RuntimeError(
             f"Invalid transaction phase transition: {current} -> {phase}"
         )
