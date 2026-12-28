@@ -171,5 +171,5 @@ def write_requirement_plan(
     requirements_path = output_dir / "requirements-upstream-filtered.txt"
     constraints_path = output_dir / "xpu-runtime-constraints.txt"
     requirements_path.write_text(filtered, encoding="utf-8", newline="\n")
-    constraints_path.write_text(constraints, encoding="utf-8", newline="\\n")
+    constraints_path.write_text(constraints, encoding="utf-8", newline="\n")
     return requirements_path, constraints_path, removed
