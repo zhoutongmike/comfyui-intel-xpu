@@ -184,8 +184,8 @@ class PipResolverIntegrationTests(unittest.TestCase):
         report_path = self.root / "end-to-end-report.json"
         requirements = self.root / "end-to-end-requirements.txt"
         requirements.write_text(
-            "comfy-aimdo>=0.6.0\\n"
-            "xpu-indirect-probe==1.0\\n",
+            "comfy-aimdo>=0.6.3\n"
+            "xpu-indirect-probe==1.0\n",
             encoding="utf-8",
         )
         result = self._run(
