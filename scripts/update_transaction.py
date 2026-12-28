@@ -21,7 +21,7 @@ from pip._vendor.packaging.utils import canonicalize_name
 from scripts.installed_artifacts import collect_installed_artifacts
 
 
-JOURNAL_SCHEMA_VERSION = 1
+JOURNAL_SCHEMA_VERSION = 2
 TRANSACTION_PHASES = {
     "prepared",
     "source_updating",
@@ -400,6 +400,21 @@ def load_transaction_journal(path: Path) -> dict:
         raise RuntimeError("Transaction journal has invalid rollback artifact records.")
     if not isinstance(payload.get("metadata", {}), dict):
         raise RuntimeError("Transaction journal has invalid metadata.")
+    failed_phase = payload.get("failed_phase")
+    if failed_phase is not None and failed_phase not in TRANSACTION_PHASES - {
+        "verified", "rolled_back", "rollback_failed"
+    }:
+        raise RuntimeError("Transaction journal has an invalid failed_phase.")
+    rollback_failed_phase = payload.get("rollback_failed_phase")
+    if rollback_failed_phase is not None and rollback_failed_phase not in {
+        "rolling_back_dependencies", "dependencies_rolled_back",
+        "rolling_back_source",
+    }:
+        raise RuntimeError("Transaction journal has an invalid rollback_failed_phase.")
+    if payload["phase"] == "rollback_failed" and not (
+        failed_phase or rollback_failed_phase
+    ):
+        raise RuntimeError("Failed transaction journal has no recovery phase evidence.")
     for artifact in payload.get("rollback_artifacts", []):
         if (
             not isinstance(artifact, dict)
