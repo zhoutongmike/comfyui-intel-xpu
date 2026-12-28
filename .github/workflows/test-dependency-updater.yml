@@ -7,8 +7,10 @@ on:
     paths:
       - "scripts/dependency_update.py"
       - "scripts/update_transaction.py"
+      - "scripts/installed_artifacts.py"
       - "tests/test_dependency_update.py"
       - "tests/test_update_transaction.py"
+      - "tests/test_installed_artifacts.py"
       - "tests/test_pip_resolver.py"
       - ".github/workflows/test-dependency-updater.yml"
   pull_request:
@@ -52,6 +54,8 @@ jobs:
           python -m unittest discover -s tests -p "test_dependency_update.py" -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p "test_update_transaction.py" -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p "test_installed_artifacts.py" -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p "test_pip_resolver.py" -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
