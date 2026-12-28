@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import tempfile
 import unittest
@@ -11,6 +12,8 @@ from scripts.dependency_update import (
     load_runtime_manifest,
     protected_versions,
     write_requirement_plan,
+    verify_installed_versions,
+    verify_protected_wheels,
 )
 
 
@@ -130,6 +133,42 @@ some-extra>=1.0 ; python_version >= "3.10"
             self.assertEqual(req_path.read_text(encoding="utf-8"), "comfy-aimdo==0.6.2\n")
             self.assertIn("torch==2.14.1+xpu", constraints_path.read_text(encoding="utf-8"))
             self.assertEqual(removed, ["torch"])
+
+
+    def test_verifies_protected_wheel_hashes(self):
+        manifest = sample_manifest()
+        with tempfile.TemporaryDirectory() as temp:
+            wheels = Path(temp)
+            for item in manifest["protected_distributions"]:
+                data = b"test wheel bytes:" + item["distribution"].encode("utf-8")
+                (wheels / item["wheel"]).write_bytes(data)
+                item["wheel_sha256"] = hashlib.sha256(data).hexdigest()
+
+            verified = verify_protected_wheels(manifest, wheels)
+            self.assertEqual(len(verified), 3)
+
+            first = manifest["protected_distributions"][0]
+            (wheels / first["wheel"]).write_bytes(b"tampered")
+            with self.assertRaisesRegex(RuntimeError, "SHA256 mismatch"):
+                verify_protected_wheels(manifest, wheels)
+
+    def test_rejects_missing_protected_wheel(self):
+        with tempfile.TemporaryDirectory() as temp:
+            with self.assertRaisesRegex(RuntimeError, "missing"):
+                verify_protected_wheels(sample_manifest(), Path(temp))
+
+    def test_verifies_installed_versions(self):
+        manifest = sample_manifest()
+        installed = {
+            "Torch": "2.14.1+xpu",
+            "comfy_kitchen": "0.2.41",
+            "comfy-kitchen-xpu-runtime": "0.2.41",
+            "omni_xpu_kernel": "0.2.0b4+torch214.bmg",
+        }
+        self.assertEqual(verify_installed_versions(manifest, installed), [])
+        installed["comfy_kitchen"] = "0.2.45"
+        errors = verify_installed_versions(manifest, installed)
+        self.assertTrue(any("comfy-kitchen: expected 0.2.41" in error for error in errors))
 
 
 if __name__ == "__main__":
