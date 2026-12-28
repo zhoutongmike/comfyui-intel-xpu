@@ -218,9 +218,10 @@ def obtain_release_tag(
 
 
 def checkout_detached(repo: pygit2.Repository, commit: pygit2.Commit) -> None:
-    # Repository.set_head(Oid) detaches HEAD; set_head_detached is not available
-    # in several pygit2 versions bundled with ComfyUI Portable.
-    repo.set_head(commit.id)
+    # Replace HEAD with a direct reference to the commit. This detaches HEAD
+    # without relying on Repository.set_head_detached(), which is unavailable
+    # in the pygit2 build currently bundled with this Portable environment.
+    repo.create_reference("HEAD", commit.id, force=True)
     repo.checkout_head(strategy=pygit2.GIT_CHECKOUT_SAFE)
 
 
