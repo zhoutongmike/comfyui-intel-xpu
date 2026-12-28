@@ -354,12 +354,20 @@ def write_transaction_journal(
     _write_journal_payload(path, payload)
 
 
+_JOURNAL_MUTABLE_FIELDS = {
+    # Recovery evidence may be attached without changing the transaction plan.
+    "failed_phase",
+    "rollback_failed_phase",
+    "last_error",
+}
+
+
 def transition_transaction_journal(
     path: Path,
     phase: str,
     updates: dict | None = None,
 ) -> dict:
-    """Persist a validated phase transition or same-phase journal update."""
+    """Persist a validated phase transition or same-phase recovery update."""
     if phase not in TRANSACTION_PHASES:
         raise RuntimeError(f"Invalid transaction phase: {phase}")
     payload = load_transaction_journal(path)
@@ -373,6 +381,12 @@ def transition_transaction_journal(
     if updates is not None:
         if not isinstance(updates, dict):
             raise RuntimeError("Transaction journal updates must be an object.")
+        forbidden = sorted(set(updates) - _JOURNAL_MUTABLE_FIELDS)
+        if forbidden:
+            raise RuntimeError(
+                "Transaction journal updates contain immutable or unsupported "
+                f"fields: {', '.join(forbidden)}"
+            )
         payload.update(updates)
     payload["phase"] = phase
     _write_journal_payload(path, payload)
