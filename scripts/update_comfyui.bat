@@ -24,7 +24,7 @@ echo Updating ComfyUI source to the selected official release.
 echo This operation does not install or update Python packages.
 echo.
 
-"%PYTHON%" -s "%UPDATER%" --portable-root "%~dp0" --version "0.50.0"
+"%PYTHON%" -s "%UPDATER%" --portable-root "%~dp0." --version "0.50.0"
 set "RESULT=%ERRORLEVEL%"
 
 echo.
