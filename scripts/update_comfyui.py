@@ -218,9 +218,9 @@ def obtain_release_tag(
 
 
 def checkout_detached(repo: pygit2.Repository, commit: pygit2.Commit) -> None:
-    # Replace the symbolic HEAD with a direct reference to the target commit.
-    # This avoids set_head_detached(), which is absent in the bundled pygit2.
-    repo.create_reference("HEAD", commit.id, force=True)
+    # pygit2.Repository.set_head accepts an Oid and detaches HEAD.
+    # The bundled pygit2 1.20.1 does not expose set_head_detached().
+    repo.set_head(commit.id)
     repo.checkout_head(strategy=pygit2.GIT_CHECKOUT_SAFE)
 
 
