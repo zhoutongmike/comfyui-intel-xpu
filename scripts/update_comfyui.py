@@ -1,0 +1,230 @@
+#!/usr/bin/env python
+"""Update official ComfyUI source without modifying the Portable Python environment.
+
+This updater intentionally does not install requirements.txt or run pip.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from datetime import datetime
+from pathlib import Path
+
+import pygit2
+
+
+OFFICIAL_REMOTE_URLS = {
+    "https://github.com/Comfy-Org/ComfyUI",
+    "https://github.com/Comfy-Org/ComfyUI.git",
+    "https://github.com/Comfy-Org/ComfyUI/",
+    "https://github.com/Comfy-Org/ComfyUI.git/",
+    "git@github.com:Comfy-Org/ComfyUI.git",
+    "ssh://git@github.com/Comfy-Org/ComfyUI.git",
+}
+VERSION_PATTERN = re.compile(r'^\s*__version__\s*=\s*["\']([^"\']+)["\']', re.MULTILINE)
+TAG_PATTERN = re.compile(r"^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
+
+TRACKED_CHANGE_FLAGS = (
+    pygit2.GIT_STATUS_INDEX_NEW
+    | pygit2.GIT_STATUS_INDEX_MODIFIED
+    | pygit2.GIT_STATUS_INDEX_DELETED
+    | pygit2.GIT_STATUS_INDEX_RENAMED
+    | pygit2.GIT_STATUS_INDEX_TYPECHANGE
+    | pygit2.GIT_STATUS_WT_MODIFIED
+    | pygit2.GIT_STATUS_WT_DELETED
+    | pygit2.GIT_STATUS_WT_RENAMED
+    | pygit2.GIT_STATUS_WT_TYPECHANGE
+    | pygit2.GIT_STATUS_CONFLICTED
+)
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Update ComfyUI source to a specific official release tag."
+    )
+    parser.add_argument(
+        "--portable-root",
+        required=True,
+        help="Path containing ComfyUI\\ and python_embeded\\.",
+    )
+    parser.add_argument(
+        "--version",
+        required=True,
+        help="Exact official ComfyUI release version, for example 0.50.0.",
+    )
+    return parser.parse_args()
+
+
+def read_version(comfyui_dir: Path) -> str:
+    version_file = comfyui_dir / "comfyui_version.py"
+    if not version_file.is_file():
+        raise RuntimeError(f"Cannot find version file: {version_file}")
+
+    match = VERSION_PATTERN.search(version_file.read_text(encoding="utf-8"))
+    if not match:
+        raise RuntimeError(f"Cannot parse ComfyUI version from: {version_file}")
+    return match.group(1)
+
+
+def normalized_remote_url(url: str) -> str:
+    return url.strip().rstrip("/")
+
+
+def ensure_official_repository(repo: pygit2.Repository) -> pygit2.Remote:
+    try:
+        remote = repo.remotes["origin"]
+    except KeyError as exc:
+        raise RuntimeError("The ComfyUI repository has no 'origin' remote.") from exc
+
+    actual_url = normalized_remote_url(remote.url)
+    accepted_urls = {normalized_remote_url(url) for url in OFFICIAL_REMOTE_URLS}
+    if actual_url not in accepted_urls:
+        raise RuntimeError(
+            "The origin remote is not the official ComfyUI repository.\n"
+            f"Found: {remote.url}\n"
+            "Expected: https://github.com/Comfy-Org/ComfyUI"
+        )
+    return remote
+
+
+def ensure_no_tracked_changes(repo: pygit2.Repository) -> None:
+    changes = []
+    for path, flags in repo.status().items():
+        if flags & TRACKED_CHANGE_FLAGS:
+            changes.append(path)
+
+    if changes:
+        preview = "\n".join(f"  - {path}" for path in changes[:20])
+        suffix = "\n  ..." if len(changes) > 20 else ""
+        raise RuntimeError(
+            "The ComfyUI Git working tree contains tracked local changes. "
+            "The updater will not stash, reset, or overwrite them.\n"
+            f"{preview}{suffix}\n"
+            "Commit or revert these changes yourself, then run the updater again."
+        )
+
+
+def create_backup_branch(repo: pygit2.Repository, old_commit: pygit2.Commit) -> str:
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    base_name = f"backup_before_update_{timestamp}"
+    name = base_name
+    suffix = 1
+
+    while name in repo.branches.local:
+        suffix += 1
+        name = f"{base_name}_{suffix}"
+
+    repo.branches.local.create(name, old_commit)
+    return name
+
+
+def fetch_release_tag(remote: pygit2.Remote, version: str) -> pygit2.Commit:
+    tag_name = f"v{version}"
+    tag_ref = f"refs/tags/{tag_name}"
+
+    print(f"Fetching official release tag {tag_name} ...")
+    remote.fetch([f"+{tag_ref}:{tag_ref}"])
+
+    try:
+        tag_object = repo_object = remote.repo.revparse_single(tag_ref)
+    except (KeyError, ValueError) as exc:
+        raise RuntimeError(
+            f"Official release tag {tag_name} was not found after fetching."
+        ) from exc
+
+    try:
+        return tag_object.peel(pygit2.Commit)
+    except (KeyError, ValueError, TypeError) as exc:
+        raise RuntimeError(f"Tag {tag_name} does not resolve to a commit.") from exc
+
+
+def checkout_detached(repo: pygit2.Repository, commit: pygit2.Commit) -> None:
+    repo.checkout_tree(commit)
+    repo.set_head(commit.id)
+
+
+def rollback(repo: pygit2.Repository, old_commit: pygit2.Commit) -> None:
+    print("Attempting to restore the previous ComfyUI source revision ...")
+    checkout_detached(repo, old_commit)
+
+
+def run() -> int:
+    args = parse_args()
+    if not TAG_PATTERN.fullmatch(args.version):
+        raise RuntimeError(
+            "Version must be a stable numeric release such as 0.50.0 "
+            "(without the leading v)."
+        )
+
+    portable_root = Path(args.portable_root).expanduser().resolve()
+    comfyui_dir = (portable_root / "ComfyUI").resolve()
+    python_exe = portable_root / "python_embeded" / "python.exe"
+
+    if not python_exe.is_file():
+        raise RuntimeError(f"ComfyUI Portable Python was not found: {python_exe}")
+    if not (comfyui_dir / ".git").exists():
+        raise RuntimeError(f"ComfyUI Git repository was not found: {comfyui_dir}")
+
+    current_version = read_version(comfyui_dir)
+    target_version = args.version
+    if current_version == target_version:
+        print(f"ComfyUI is already at v{target_version}; nothing to do.")
+        return 0
+
+    print(f"Current ComfyUI version: v{current_version}")
+    print(f"Target ComfyUI version:  v{target_version}")
+    print("Python environment and installed packages will not be modified.")
+
+    repo = pygit2.Repository(str(comfyui_dir))
+    remote = ensure_official_repository(repo)
+    ensure_no_tracked_changes(repo)
+
+    if repo.head_is_unborn:
+        raise RuntimeError("The ComfyUI repository has no current commit.")
+
+    old_commit = repo[repo.head.target].peel(pygit2.Commit)
+    backup_branch = None
+
+    try:
+        target_commit = fetch_release_tag(remote, target_version)
+        backup_branch = create_backup_branch(repo, old_commit)
+        print(f"Rollback branch created: {backup_branch}")
+
+        print(f"Checking out v{target_version} ...")
+        checkout_detached(repo, target_commit)
+
+        installed_version = read_version(comfyui_dir)
+        if installed_version != target_version:
+            raise RuntimeError(
+                "Version verification failed after checkout: "
+                f"expected {target_version}, found {installed_version}."
+            )
+
+        print("Source update completed successfully.")
+        print(f"ComfyUI version: v{installed_version}")
+        print(f"Commit: {target_commit.id}")
+        print(f"Rollback branch: {backup_branch}")
+        print("No pip command was run; installed Python packages were left untouched.")
+        return 0
+
+    except Exception:
+        try:
+            rollback(repo, old_commit)
+            print("The previous source revision has been restored.")
+        except Exception as rollback_error:
+            print(
+                "WARNING: Automatic rollback could not be completed.\n"
+                f"Rollback error: {rollback_error}\n"
+                f"Preserved rollback branch: {backup_branch or '(not created)'}"
+            )
+        raise
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(run())
+    except Exception as exc:
+        print(f"\nUPDATE FAILED: {exc}", file=sys.stderr)
+        raise SystemExit(1)
