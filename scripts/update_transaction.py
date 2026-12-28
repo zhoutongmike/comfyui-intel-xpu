@@ -460,6 +460,8 @@ def _validate_journal_string_list(
         canonicalize_name(item) if normalize_names else item
         for item in value
     ]
+    if any(not item.strip() for item in normalized):
+        raise RuntimeError(f"Transaction journal has an empty entry in {field}.")
     if len(normalized) != len(set(normalized)):
         raise RuntimeError(f"Transaction journal has duplicate entries in {field}.")
     if normalize_names and normalized != value:
@@ -530,7 +532,12 @@ def _validate_journal_install_entries(payload: dict) -> dict[str, dict]:
             raise RuntimeError(
                 f"Transaction journal has an invalid artifact URL for {name}."
             ) from exc
-        if filename != expected_filename:
+        if (
+            not isinstance(filename, str)
+            or filename != expected_filename
+            or Path(filename).name != filename
+            or any(character in filename for character in (":", "\\", "/", "\\0"))
+        ):
             raise RuntimeError(
                 f"Transaction journal artifact filename does not match URL for {name}."
             )
