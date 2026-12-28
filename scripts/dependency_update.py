@@ -134,7 +134,7 @@ def filter_protected_requirements(text: str, manifest: dict) -> tuple[str, list[
         else:
             retained.append(line)
 
-    return "\\n".join(retained) + ("\\n" if retained else ""), sorted(set(removed))
+    return "\n".join(retained) + ("\n" if retained else ""), sorted(set(removed))
 
 
 def build_constraints(
@@ -153,7 +153,7 @@ def build_constraints(
             )
         pins[normalized] = version
 
-    return "".join(f"{name}=={pins[name]}\\n" for name in sorted(pins))
+    return "".join(f"{name}=={pins[name]}\n" for name in sorted(pins))
 
 
 def write_requirement_plan(
@@ -170,6 +170,6 @@ def write_requirement_plan(
     output_dir.mkdir(parents=True, exist_ok=True)
     requirements_path = output_dir / "requirements-upstream-filtered.txt"
     constraints_path = output_dir / "xpu-runtime-constraints.txt"
-    requirements_path.write_text(filtered, encoding="utf-8", newline="\\n")
+    requirements_path.write_text(filtered, encoding="utf-8", newline="\n")
     constraints_path.write_text(constraints, encoding="utf-8", newline="\\n")
     return requirements_path, constraints_path, removed
