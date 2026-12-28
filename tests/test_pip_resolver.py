@@ -14,7 +14,7 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from scripts.transaction_preparation import write_artifact_requirement_files, build_pip_download_command
-from scripts.update_transaction import build_transaction_plan, verify_install_artifacts
+from scripts.update_transaction import (\n    build_transaction_plan,\n    verify_install_artifacts,\n    verify_rollback_artifacts,\n)
 
 
 def build_wheel(wheelhouse: Path, name: str, version: str, requires=()) -> Path:
@@ -257,6 +257,31 @@ class PipResolverIntegrationTests(unittest.TestCase):
                 if item["name"] == name
             )
             self.assertEqual(digest, expected)
+
+        # Fetch the exact original wheel using the rollback requirement's
+        # version pin and SHA256, then verify both identity and provenance.
+        rollback_dir = self.root / "downloaded-rollback-artifacts"
+        rollback_dir.mkdir()
+        rollback_download = subprocess.run(
+            build_pip_download_command(self.python, rollback_file, rollback_dir),
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            check=False,
+        )
+        self.assertEqual(rollback_download.returncode, 0, rollback_download.stdout)
+
+        rollback_verified = verify_rollback_artifacts(
+            plan["rollback_requirements"],
+            rollback_dir,
+            {"comfy-aimdo": old_digest},
+        )
+        self.assertEqual(len(rollback_verified), 1)
+        self.assertEqual(rollback_verified[0][0], "comfy-aimdo")
+        self.assertEqual(
+            rollback_verified[0][2],
+            old_digest,
+        )
 
     def test_stops_when_indirect_dependency_conflicts_with_xpu_pin(self):
         report_path = self.root / "conflict-report.json"
