@@ -4,6 +4,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from scripts.transaction_coordinator import (
@@ -125,6 +126,38 @@ class CoordinatorTests(unittest.TestCase):
                 rollback_source=lambda: calls.append("rollback-source"),
             )
             self.assertEqual(calls, ["rollback-source"])
+
+    def test_recovery_preserves_rollback_error_if_journal_recording_fails(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            write_transaction_journal(path, make_plan())
+            transition_transaction_journal(path, "source_updating")
+
+            def fail_source_rollback():
+                raise RuntimeError("original source rollback failure")
+
+            with patch(
+                "scripts.transaction_coordinator._record_failure",
+                side_effect=OSError("journal disk full"),
+            ):
+                with self.assertRaises(RuntimeError) as caught:
+                    recover_transaction(
+                        path,
+                        lambda: None,
+                        fail_source_rollback,
+                    )
+
+            message = str(caught.exception)
+            self.assertIn("original source rollback failure", message)
+            self.assertIn("journal disk full", message)
+            self.assertIn("Do not retry automatically", message)
+            self.assertIsInstance(caught.exception.__cause__, RuntimeError)
+            self.assertIn(
+                "original source rollback failure",
+                str(caught.exception.__cause__),
+            )
+            # The journal was not successfully updated; do not claim rollback_failed.
+            self.assertEqual(load_transaction_journal(path)["phase"], "rolling_back_source")
 
     def test_rollback_failure_remains_recoverable(self):
         with tempfile.TemporaryDirectory() as temp:
