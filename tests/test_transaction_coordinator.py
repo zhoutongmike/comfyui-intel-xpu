@@ -1,10 +1,17 @@
 from __future__ import annotations
 
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.transaction_coordinator import recover_transaction, run_transaction
+from scripts.transaction_coordinator import (
+    TransactionLockError,
+    _transaction_lock,
+    recover_transaction,
+    run_transaction,
+)
 from scripts.update_transaction import (
     load_transaction_journal,
     transition_transaction_journal,
@@ -237,6 +244,65 @@ class CoordinatorTests(unittest.TestCase):
                 "rolled_back",
             )
             self.assertEqual(calls, [])
+
+
+    def test_transaction_lock_rejects_a_second_process(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            code = (
+                "import sys; from pathlib import Path; "
+                "from scripts.transaction_coordinator import _transaction_lock; "
+                "lock = _transaction_lock(Path(sys.argv[1])); "
+                "lock.__enter__(); print('LOCKED', flush=True); "
+                "sys.stdin.readline(); lock.__exit__(None, None, None)"
+            )
+            child = subprocess.Popen(
+                [sys.executable, "-c", code, str(path)],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            try:
+                self.assertEqual(child.stdout.readline().strip(), "LOCKED")
+                with self.assertRaises(TransactionLockError):
+                    with _transaction_lock(path):
+                        self.fail("second process must not acquire the lock")
+            finally:
+                if child.poll() is None:
+                    child.stdin.write("\\n")
+                    child.stdin.flush()
+                    child.wait(timeout=10)
+                child.stdin.close()
+                child.stdout.close()
+                child.stderr.close()
+
+    def test_transaction_lock_is_released_after_exception(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            with self.assertRaisesRegex(RuntimeError, "simulated failure"):
+                with _transaction_lock(path):
+                    raise RuntimeError("simulated failure")
+            with _transaction_lock(path):
+                pass
+
+    def test_run_transaction_refuses_to_overwrite_existing_journal(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            write_transaction_journal(path, make_plan())
+            original = path.read_bytes()
+            with self.assertRaisesRegex(RuntimeError, "already exists"):
+                run_transaction(
+                    path,
+                    make_plan(),
+                    source_update=lambda: self.fail("source update must not run"),
+                    dependency_install=lambda: None,
+                    verify=lambda: None,
+                    rollback_dependencies=lambda: None,
+                    rollback_source=lambda: None,
+                )
+            self.assertEqual(path.read_bytes(), original)
+
 
 
 if __name__ == "__main__":
