@@ -11,6 +11,7 @@ import re
 import sys
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlparse
 
 import pygit2
 
@@ -121,15 +122,9 @@ def create_backup_branch(repo: pygit2.Repository, old_commit: pygit2.Commit) -> 
     return name
 
 
-def fetch_release_tag(
-    repo: pygit2.Repository, remote: pygit2.Remote, version: str
-) -> pygit2.Commit:
+def resolve_release_tag(repo: pygit2.Repository, version: str) -> pygit2.Commit:
     tag_name = f"v{version}"
     tag_ref = f"refs/tags/{tag_name}"
-
-    print(f"Fetching official release tag {tag_name} ...")
-    remote.fetch([f"+{tag_ref}:{tag_ref}"])
-
     try:
         tag_object = repo.revparse_single(tag_ref)
     except (KeyError, ValueError) as exc:
@@ -143,9 +138,89 @@ def fetch_release_tag(
         raise RuntimeError(f"Tag {tag_name} does not resolve to a commit.") from exc
 
 
+def fetch_tag(remote: pygit2.Remote, version: str, proxy: str | None = None) -> None:
+    tag_ref = f"refs/tags/v{version}"
+    kwargs = {} if proxy is None else {"proxy": proxy}
+    remote.fetch([f"+{tag_ref}:{tag_ref}"], **kwargs)
+
+
+def valid_http_url(value: str) -> bool:
+    parsed = urlparse(value)
+    return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
+
+
+def obtain_release_tag(
+    repo: pygit2.Repository,
+    remote: pygit2.Remote,
+    version: str,
+) -> pygit2.Commit:
+    tag_name = f"v{version}"
+    print(f"Fetching official release tag {tag_name} ...")
+    try:
+        fetch_tag(remote, version)
+        return resolve_release_tag(repo, version)
+    except RuntimeError:
+        # A successful fetch followed by a missing/invalid tag is not a network failure.
+        raise
+    except Exception as direct_error:
+        print("\n无法连接到 GitHub，获取 ComfyUI Release 失败。")
+        print("Unable to connect to GitHub. Failed to fetch the ComfyUI release.")
+        print("请检查网络，或配置代理 / GitHub 加速地址。")
+        print("Check your connection, or configure a proxy / GitHub mirror.")
+
+        try:
+            proxy = input(
+                "HTTP/HTTPS Proxy URL (leave empty to skip / 留空跳过): "
+            ).strip()
+        except EOFError:
+            proxy = ""
+
+        if proxy:
+            if not valid_http_url(proxy):
+                print("代理地址格式无效。Invalid proxy URL; skipping proxy.")
+            else:
+                print("Retrying through the configured proxy ...")
+                try:
+                    fetch_tag(remote, version, proxy=proxy)
+                    return resolve_release_tag(repo, version)
+                except Exception as proxy_error:
+                    print(f"代理连接失败 / Proxy connection failed: {proxy_error}")
+
+        print("你也可以输入可信的 GitHub 加速仓库完整 URL。")
+        print("You may also enter a full GitHub mirror repository URL from a trusted provider.")
+        print("示例格式 / Example: https://mirror.example/https://github.com/Comfy-Org/ComfyUI.git")
+        try:
+            mirror_url = input(
+                "GitHub Mirror URL (leave empty to cancel / 留空取消): "
+            ).strip()
+        except EOFError:
+            mirror_url = ""
+
+        if mirror_url:
+            if not valid_http_url(mirror_url):
+                raise RuntimeError("Mirror URL must be a valid HTTP(S) URL.") from direct_error
+            print("Retrying through the supplied mirror ...")
+            try:
+                mirror_remote = repo.remotes.create_anonymous(mirror_url)
+                fetch_tag(mirror_remote, version)
+                return resolve_release_tag(repo, version)
+            except Exception as mirror_error:
+                raise RuntimeError(
+                    "Unable to fetch the release from GitHub or the supplied mirror. "
+                    f"Mirror error: {mirror_error}"
+                ) from mirror_error
+
+        raise RuntimeError(
+            "GitHub fetch was cancelled or could not be completed. "
+            "No source files were changed.\n"
+            f"Initial network error: {direct_error}"
+        ) from direct_error
+
+
 def checkout_detached(repo: pygit2.Repository, commit: pygit2.Commit) -> None:
-    # Set detached HEAD, then update both the index and working tree from it.
-    repo.set_head_detached(commit.id)
+    # Repository.set_head(Oid) detaches HEAD; set_head_detached is not available
+    # in several pygit2 versions bundled with ComfyUI Portable.
+    repo.set_head(commit.id)
     repo.checkout_head(strategy=pygit2.GIT_CHECKOUT_SAFE)
 
 
@@ -189,13 +264,15 @@ def run() -> int:
         raise RuntimeError("The ComfyUI repository has no current commit.")
 
     old_commit = repo[repo.head.target].peel(pygit2.Commit)
-    backup_branch = None
+
+    # Network access happens before creating a backup branch or touching the worktree.
+    # A failed fetch must never trigger a source rollback.
+    target_commit = obtain_release_tag(repo, remote, target_version)
+
+    backup_branch = create_backup_branch(repo, old_commit)
+    print(f"Rollback branch created: {backup_branch}")
 
     try:
-        target_commit = fetch_release_tag(repo, remote, target_version)
-        backup_branch = create_backup_branch(repo, old_commit)
-        print(f"Rollback branch created: {backup_branch}")
-
         print(f"Checking out v{target_version} ...")
         checkout_detached(repo, target_commit)
 
@@ -221,7 +298,7 @@ def run() -> int:
             print(
                 "WARNING: Automatic rollback could not be completed.\n"
                 f"Rollback error: {rollback_error}\n"
-                f"Preserved rollback branch: {backup_branch or '(not created)'}"
+                f"Preserved rollback branch: {backup_branch}"
             )
         raise
 
