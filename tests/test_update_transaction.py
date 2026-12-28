@@ -237,6 +237,28 @@ class TransactionPlanTests(unittest.TestCase):
             self.assertEqual(journal["phase"], "prepared")
             self.assertEqual(journal["install"][0]["name"], "demo")
 
+    def test_journal_transition_rejects_invalid_recovery_metadata_before_write(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            write_transaction_journal(path, {
+                "install": [],
+                "rollback_requirements": [],
+                "rollback_blockers": [],
+                "newly_introduced": [],
+            })
+            original = path.read_bytes()
+            invalid_updates = (
+                {"failed_phase": "not-a-phase"},
+                {"rollback_failed_phase": "source_updating"},
+                {"last_error": {"unexpected": "object"}},
+            )
+            for updates in invalid_updates:
+                with self.subTest(updates=updates):
+                    with self.assertRaises(RuntimeError):
+                        transition_transaction_journal(path, "prepared", updates)
+                    self.assertEqual(path.read_bytes(), original)
+                    self.assertEqual(load_transaction_journal(path)["phase"], "prepared")
+
     def test_journal_transition_accepts_only_recovery_metadata_updates(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "transaction.json"
