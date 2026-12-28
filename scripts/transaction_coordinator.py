@@ -99,6 +99,15 @@ def recover_transaction(
         transition_transaction_journal(journal_path, "rolled_back")
         return "rolled_back"
 
+    # A process may have stopped before the original exception was recorded.
+    # Preserve the phase from which recovery begins before advancing rollback.
+    if phase != "rollback_failed" and not journal.get("failed_phase"):
+        transition_transaction_journal(
+            journal_path,
+            phase,
+            {"failed_phase": phase},
+        )
+
     try:
         if dependencies_need_rollback:
             current = load_transaction_journal(journal_path)["phase"]
