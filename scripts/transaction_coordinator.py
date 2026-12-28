@@ -21,7 +21,7 @@ Operation = Callable[[], object]
 def _record_failure(path: Path, error: BaseException) -> None:
     try:
         payload = load_transaction_journal(path)
-        payload["failed_phase"] = payload.get("phase")
+        payload["failed_phase"] = payload.get("failed_phase") or payload.get("phase")
         payload["last_error"] = f"{type(error).__name__}: {error}"
         # A failed rollback remains recoverable on the next invocation.
         payload["phase"] = "rollback_failed"
