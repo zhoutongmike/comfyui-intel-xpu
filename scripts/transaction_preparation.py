@@ -1,0 +1,182 @@
+"""Build and validate the side-effect-free preparation stage of an update transaction.
+
+This module only creates command plans and requirement files. It never invokes
+pip, installs packages, downloads artifacts, or changes the ComfyUI worktree.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from pip._vendor.packaging.utils import canonicalize_name
+
+from scripts.dependency_update import protected_versions
+
+
+_SHA256_RE = re.compile(r"[0-9a-fA-F]{64}")
+
+
+def validate_preparation_plan(plan: dict, manifest: dict) -> None:
+    """Fail closed unless the plan preserves XPU pins and exact rollback."""
+    if not isinstance(plan, dict) or not isinstance(plan.get("install"), list):
+        raise RuntimeError("Invalid dependency transaction plan.")
+
+    installed = plan.get("installed_versions")
+    if not isinstance(installed, dict):
+        raise RuntimeError("Transaction plan has no installed-version snapshot.")
+
+    normalized_installed = {
+        canonicalize_name(name): version for name, version in installed.items()
+    }
+    expected_protected = protected_versions(manifest)
+    mismatches = [
+        f"{name}: expected {version}, found {normalized_installed.get(name, 'not installed')}"
+        for name, version in expected_protected.items()
+        if normalized_installed.get(name) != version
+    ]
+    if mismatches:
+        raise RuntimeError(
+            "Installed XPU runtime does not match the compatibility manifest: "
+            + "; ".join(mismatches)
+        )
+
+    planned_names: set[str] = set()
+    for item in plan["install"]:
+        if not isinstance(item, dict):
+            raise RuntimeError("Invalid package in transaction install plan.")
+        name = canonicalize_name(item.get("name", ""))
+        version = item.get("version")
+        digest = item.get("artifact_sha256")
+        if not name or not isinstance(version, str) or not version:
+            raise RuntimeError("Transaction plan contains an incomplete package identity.")
+        if name in planned_names:
+            raise RuntimeError(f"Duplicate package in transaction plan: {name}")
+        planned_names.add(name)
+        if name in expected_protected:
+            raise RuntimeError(
+                f"Transaction plan attempts to replace protected XPU package: {name}"
+            )
+        if not isinstance(digest, str) or not _SHA256_RE.fullmatch(digest):
+            raise RuntimeError(f"Transaction plan has no valid target SHA256 for {name}.")
+
+    blockers = plan.get("rollback_blockers")
+    if not isinstance(blockers, list):
+        raise RuntimeError("Transaction plan has no valid rollback-blocker list.")
+    if blockers:
+        raise RuntimeError(
+            "Update preparation stopped: exact rollback artifacts cannot be "
+            "verified for: " + ", ".join(sorted(blockers))
+        )
+
+
+def write_artifact_requirement_files(
+    plan: dict,
+    manifest: dict,
+    staging_dir: Path,
+) -> tuple[Path, Path]:
+    """Write exact target and rollback pins after validating transaction safety."""
+    validate_preparation_plan(plan, manifest)
+
+    target_lines = []
+    for item in sorted(plan["install"], key=lambda entry: entry["name"]):
+        target_lines.append(f"{item['name']}=={item['version']}")
+
+    rollback_lines = sorted(plan.get("rollback_requirements", []))
+    staging_dir.mkdir(parents=True, exist_ok=True)
+
+    target_path = staging_dir / "target-artifacts.txt"
+    rollback_path = staging_dir / "rollback-artifacts.txt"
+    target_path.write_text(
+        "".join(line + "\n" for line in target_lines),
+        encoding="utf-8",
+        newline="\n",
+    )
+    rollback_path.write_text(
+        "".join(line + "\n" for line in rollback_lines),
+        encoding="utf-8",
+        newline="\n",
+    )
+    return target_path, rollback_path
+
+
+def build_pip_dry_run_command(
+    python_exe: Path,
+    requirements_file: Path,
+    constraints_file: Path,
+    report_file: Path,
+) -> list[str]:
+    """Resolve the complete upstream dependency set without installing it."""
+    return [
+        str(python_exe), "-m", "pip", "install",
+        "--disable-pip-version-check",
+        "--no-input",
+        "--dry-run",
+        "--only-binary=:all:",
+        "--report", str(report_file),
+        "-r", str(requirements_file),
+        "-c", str(constraints_file),
+    ]
+
+
+def build_pip_download_command(
+    python_exe: Path,
+    requirements_file: Path,
+    artifact_dir: Path,
+) -> list[str]:
+    """Download pinned wheels only; caller must verify every reported SHA256."""
+    return [
+        str(python_exe), "-m", "pip", "download",
+        "--disable-pip-version-check",
+        "--no-input",
+        "--no-deps",
+        "--only-binary=:all:",
+        "--dest", str(artifact_dir),
+        "-r", str(requirements_file),
+    ]
+
+
+def build_pip_install_command(
+    python_exe: Path,
+    requirements_file: Path,
+    artifact_dir: Path,
+) -> list[str]:
+    """Install only pre-verified staged wheels, without dependency resolution."""
+    return [
+        str(python_exe), "-m", "pip", "install",
+        "--disable-pip-version-check",
+        "--no-input",
+        "--no-index",
+        "--no-deps",
+        "--find-links", str(artifact_dir),
+        "-r", str(requirements_file),
+    ]
+
+
+def build_rollback_commands(
+    python_exe: Path,
+    plan: dict,
+    rollback_requirements_file: Path,
+    rollback_artifact_dir: Path,
+) -> list[list[str]]:
+    """Return rollback commands: remove new packages, then restore exact old wheels."""
+    commands: list[list[str]] = []
+    new_packages = sorted(plan.get("newly_introduced", []))
+    if new_packages:
+        commands.append([
+            str(python_exe), "-m", "pip", "uninstall",
+            "--disable-pip-version-check", "--yes", *new_packages,
+        ])
+
+    if plan.get("rollback_requirements"):
+        commands.append([
+            str(python_exe), "-m", "pip", "install",
+            "--disable-pip-version-check",
+            "--no-input",
+            "--no-index",
+            "--no-deps",
+            "--force-reinstall",
+            "--find-links", str(rollback_artifact_dir),
+            "-r", str(rollback_requirements_file),
+        ])
+    return commands
