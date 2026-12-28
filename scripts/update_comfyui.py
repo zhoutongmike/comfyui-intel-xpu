@@ -7,6 +7,7 @@ This updater intentionally does not install requirements.txt or run pip.
 from __future__ import annotations
 
 import argparse
+from bisect import bisect_left
 import os
 import re
 import sys
@@ -137,8 +138,7 @@ def collect_tracked_paths(
     for entry in tree:
         path = f"{prefix}/{entry.name}" if prefix else entry.name
         if entry.type == pygit2.GIT_OBJECT_TREE:
-            subtree = repo[entry.id]
-            paths.update(collect_tracked_paths(repo, subtree, path))
+            paths.update(collect_tracked_paths(repo, repo[entry.id], path))
         else:
             paths.add(path)
 
@@ -183,8 +183,8 @@ def scan_ignored_paths(
 
             if is_ignored:
                 ignored_paths.append(relative + "/")
-            elif full_path.is_symlink():
-                # Do not follow directory symlinks or junction-like links.
+            elif full_path.is_symlink() or full_path.is_junction():
+                # Do not follow directory symlinks or Windows junctions.
                 continue
             else:
                 remaining_dirs.append(name)
@@ -195,9 +195,7 @@ def scan_ignored_paths(
             if current_path == worktree_root and name.casefold() == ".git":
                 continue
 
-            full_path = current_path / name
-            relative = full_path.relative_to(worktree_root).as_posix()
-
+            relative = (current_path / name).relative_to(worktree_root).as_posix()
             try:
                 if repo.path_is_ignored(relative):
                     ignored_paths.append(relative)
@@ -207,6 +205,34 @@ def scan_ignored_paths(
                 ) from exc
 
     return sorted(set(ignored_paths), key=str.casefold)
+
+
+def find_conflicting_tracked_path(
+    ignored_path: str,
+    tracked_paths: set[str],
+) -> str | None:
+    """Find one tracked path overlapping an ignored path in O(log n) time."""
+    normalized = {
+        normalize_repo_path(path): path
+        for path in tracked_paths
+    }
+    ordered = sorted(normalized)
+    ignored = normalize_repo_path(ignored_path)
+
+    # Check the ignored path itself and every tracked-file ancestor.
+    parts = ignored.split("/")
+    for index in range(1, len(parts) + 1):
+        candidate = "/".join(parts[:index])
+        if candidate in normalized:
+            return normalized[candidate]
+
+    # Check whether a tracked path exists below the ignored path.
+    descendant_prefix = ignored + "/"
+    position = bisect_left(ordered, descendant_prefix)
+    if position < len(ordered) and ordered[position].startswith(descendant_prefix):
+        return normalized[ordered[position]]
+
+    return None
 
 
 def ensure_no_ignored_path_conflicts(
@@ -230,20 +256,22 @@ def ensure_no_ignored_path_conflicts(
             ("current", current_paths),
             ("target", target_paths),
         ):
-            for tracked_path in tracked_paths:
-                if paths_conflict(ignored_path, tracked_path):
-                    conflicts.append((ignored_path, commit_name, tracked_path))
+            tracked_path = find_conflicting_tracked_path(
+                ignored_path, tracked_paths
+            )
+            if tracked_path is not None:
+                conflicts.append((ignored_path, commit_name, tracked_path))
 
     if conflicts:
-        preview = "\\n".join(
+        preview = "\n".join(
             f"  - ignored: {ignored_path} | {commit_name} commit tracks: {tracked_path}"
             for ignored_path, commit_name, tracked_path in conflicts[:20]
         )
-        suffix = "\\n  ..." if len(conflicts) > 20 else ""
+        suffix = "\n  ..." if len(conflicts) > 20 else ""
         raise RuntimeError(
             "Ignored files or directories conflict with paths in the current or "
-            "target ComfyUI commit. The update was stopped to protect user data.\\n"
-            f"{preview}{suffix}\\n"
+            "target ComfyUI commit. The update was stopped to protect user data.\n"
+            f"{preview}{suffix}\n"
             "Move or back up the conflicting ignored data yourself, then run the updater again."
         )
 
