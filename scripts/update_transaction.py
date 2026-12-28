@@ -677,9 +677,23 @@ def load_transaction_journal(path: Path) -> dict:
     if not isinstance(metadata, dict):
         raise RuntimeError("Transaction journal has invalid metadata.")
 
+    rollback_artifacts = payload.get("rollback_artifacts")
     _validate_journal_rollback_artifacts(
-        payload.get("rollback_artifacts"), install_by_name, rollback_versions
+        rollback_artifacts, install_by_name, rollback_versions
     )
+    expected_rollback_artifact_names = {
+        name for name, entry in install_by_name.items()
+        if entry["previous_version"] is not None
+        and entry["previous_artifact_sha256"] is not None
+    }
+    actual_rollback_artifact_names = {
+        record["name"] for record in rollback_artifacts
+    }
+    if actual_rollback_artifact_names != expected_rollback_artifact_names:
+        raise RuntimeError(
+            "Transaction journal rollback artifacts do not cover every package "
+            "with verified original provenance."
+        )
 
     failed_phase = payload.get("failed_phase")
     allowed_failed_phases = TRANSACTION_PHASES - {
@@ -690,11 +704,16 @@ def load_transaction_journal(path: Path) -> dict:
     ):
         raise RuntimeError("Transaction journal has an invalid failed_phase.")
     rollback_failed_phase = payload.get("rollback_failed_phase")
-    if rollback_failed_phase is not None and rollback_failed_phase not in {
-        "rolling_back_dependencies", "dependencies_rolled_back",
-        "rolling_back_source",
-    }:
+    if rollback_failed_phase is not None and (
+        not isinstance(rollback_failed_phase, str)
+        or rollback_failed_phase not in {
+            "rolling_back_dependencies", "dependencies_rolled_back",
+            "rolling_back_source",
+        }
+    ):
         raise RuntimeError("Transaction journal has an invalid rollback_failed_phase.")
+    if "last_error" in payload and not isinstance(payload["last_error"], str):
+        raise RuntimeError("Transaction journal has an invalid last_error.")
     if phase == "rollback_failed" and not failed_phase:
         raise RuntimeError("Failed transaction journal has no original failed_phase.")
     if phase != "rollback_failed" and rollback_failed_phase is not None and not failed_phase:
