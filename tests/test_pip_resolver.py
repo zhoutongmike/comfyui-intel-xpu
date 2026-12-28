@@ -13,7 +13,12 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from scripts.transaction_preparation import write_artifact_requirement_files, build_pip_download_command
+from scripts.transaction_preparation import (
+    write_artifact_requirement_files,
+    build_pip_download_command,
+    build_pip_install_command,
+    build_rollback_commands,
+)
 from scripts.update_transaction import (
     build_transaction_plan,
     verify_install_artifacts,
@@ -297,6 +302,60 @@ class PipResolverIntegrationTests(unittest.TestCase):
             rollback_verified[0][2],
             old_digest,
         )
+
+        # Execute the staged update in this disposable venv. The install
+        # command must use only the verified local wheel paths.
+        install_command = build_pip_install_command(
+            self.python, plan, artifact_dir
+        )
+        self.assertTrue(install_command)
+        self.assertNotIn("-r", install_command)
+        installed = subprocess.run(
+            install_command, text=True, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, check=False,
+        )
+        self.assertEqual(installed.returncode, 0, installed.stdout)
+        current = self._run(
+            "show", "comfy-aimdo", "xpu-indirect-probe", check=False
+        )
+        self.assertEqual(current.returncode, 0, current.stdout)
+        self.assertIn("Version: 0.6.3", current.stdout)
+        self.assertIn("Version: 1.0", current.stdout)
+
+        # Simulate a later update-stage failure and execute the planned
+        # rollback: uninstall newly introduced packages, then restore the
+        # exact previous comfy-aimdo wheel from the verified rollback cache.
+        rollback_commands = build_rollback_commands(
+            self.python, plan, rollback_file, rollback_dir
+        )
+        self.assertEqual(len(rollback_commands), 2)
+        for rollback_command in rollback_commands:
+            rolled_back = subprocess.run(
+                rollback_command, text=True, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, check=False,
+            )
+            self.assertEqual(rolled_back.returncode, 0, rolled_back.stdout)
+
+        restored = self._run(
+            "show", "comfy-aimdo", check=False
+        )
+        self.assertEqual(restored.returncode, 0, restored.stdout)
+        self.assertIn("Version: 0.6.2", restored.stdout)
+        removed = self._run(
+            "show", "xpu-indirect-probe", check=False
+        )
+        self.assertNotEqual(removed.returncode, 0, removed.stdout)
+
+        # The protected XPU stack remains untouched across install/rollback.
+        protected = self._run(
+            "show", "torch", "comfy-kitchen",
+            "comfy-kitchen-xpu-runtime", "omni-xpu-kernel",
+            check=False,
+        )
+        self.assertEqual(protected.returncode, 0, protected.stdout)
+        self.assertIn("Version: 2.14.1+xpu", protected.stdout)
+        self.assertIn("Version: 0.2.41", protected.stdout)
+        self.assertIn("Version: 0.2.0b4+torch214.bmg", protected.stdout)
 
     def test_stops_when_indirect_dependency_conflicts_with_xpu_pin(self):
         report_path = self.root / "conflict-report.json"
