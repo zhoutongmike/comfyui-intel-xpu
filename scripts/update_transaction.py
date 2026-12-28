@@ -442,6 +442,8 @@ def transition_transaction_journal(
             )
         payload.update(updates)
     payload["phase"] = phase
+    # Validate the complete candidate before touching the durable journal.
+    _validate_transaction_journal_payload(payload)
     _write_journal_payload(path, payload)
     return payload
 
@@ -598,6 +600,12 @@ def load_transaction_journal(path: Path) -> dict:
     except (OSError, json.JSONDecodeError) as exc:
         raise RuntimeError(f"Cannot read transaction journal: {path}") from exc
 
+    return _validate_transaction_journal_payload(payload)
+
+
+
+def _validate_transaction_journal_payload(payload: object) -> dict:
+    """Validate a complete in-memory journal payload before it is persisted."""
     if (
         not isinstance(payload, dict)
         or type(payload.get("schema_version")) is not int
@@ -727,4 +735,6 @@ def load_transaction_journal(path: Path) -> dict:
         raise RuntimeError("Rollback failure evidence has no original failed_phase.")
 
     return payload
+
+
 
