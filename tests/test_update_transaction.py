@@ -208,10 +208,11 @@ class TransactionPlanTests(unittest.TestCase):
             self.assertTrue(loaded["rollback_artifacts"][0]["matches_original"])
             self.assertEqual(loaded["rollback_artifacts"][0]["sha256"], "b" * 64)
 
-            write_transaction_journal(path, plan, phase="rolling_back_dependencies")
-            self.assertEqual(load_transaction_journal(path)["phase"], "rolling_back_dependencies")
+            with self.assertRaisesRegex(RuntimeError, "already exists"):
+                write_transaction_journal(path, plan, phase="rolling_back_dependencies")
+            self.assertEqual(load_transaction_journal(path)["phase"], "prepared")
             with self.assertRaisesRegex(RuntimeError, "Invalid transaction phase"):
-                write_transaction_journal(path, plan, phase="finished")
+                write_transaction_journal(Path(temp) / "invalid.json", plan, phase="finished")
 
     def test_journal_transition_rejects_updates_to_immutable_fields(self):
         data = make_wheel_bytes("demo", "1.0")
