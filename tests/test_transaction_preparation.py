@@ -111,14 +111,24 @@ class TransactionPreparationTests(unittest.TestCase):
         download = build_pip_download_command(
             Path("python.exe"), Path("target.txt"), Path("wheels")
         )
-        install = build_pip_install_command(
-            Path("python.exe"), Path("target.txt"), Path("wheels")
-        )
+        value = plan()
+        with tempfile.TemporaryDirectory() as temp:
+            wheel_dir = Path(temp)
+            for filename in (
+                "comfy_aimdo-0.6.3-py3-none-any.whl",
+                "new_helper-1.0-py3-none-any.whl",
+            ):
+                (wheel_dir / filename).touch()
+            install = build_pip_install_command(
+                Path("python.exe"), value, wheel_dir
+            )
+            self.assertIn("--no-index", install)
+            self.assertIn("--no-deps", install)
+            self.assertNotIn("-r", install)
+            self.assertTrue(all(str(wheel_dir) in arg for arg in install if arg.endswith(".whl")))
         self.assertIn("--only-binary=:all:", download)
         self.assertIn("--no-deps", download)
         self.assertIn("--require-hashes", download)
-        self.assertIn("--no-index", install)
-        self.assertIn("--no-deps", install)
 
     def test_rollback_removes_new_packages_then_restores_old_wheels(self):
         commands = build_rollback_commands(
