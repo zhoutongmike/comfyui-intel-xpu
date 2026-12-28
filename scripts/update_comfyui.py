@@ -144,7 +144,7 @@ def fetch_release_tag(
 
 def checkout_detached(repo: pygit2.Repository, commit: pygit2.Commit) -> None:
     # Set detached HEAD, then update both the index and working tree from it.
-    repo.set_head(commit.id)
+    repo.set_head_detached(commit.id)
     repo.checkout_head(strategy=pygit2.GIT_CHECKOUT_SAFE)
 
 
