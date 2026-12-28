@@ -70,22 +70,16 @@ def _transaction_lock(journal_path: Path):
 
 
 def _record_failure(path: Path, error: BaseException) -> None:
-    """Persist both the original failure and the precise failed rollback phase."""
+    """Persist failure evidence through the same durable journal writer."""
     payload = load_transaction_journal(path)
     current_phase = payload["phase"]
-    payload["failed_phase"] = payload.get("failed_phase") or current_phase
+    updates = {
+        "failed_phase": payload.get("failed_phase") or current_phase,
+        "last_error": f"{type(error).__name__}: {error}",
+    }
     if current_phase in _ROLLBACK_PHASES:
-        payload["rollback_failed_phase"] = current_phase
-    payload["last_error"] = f"{type(error).__name__}: {error}"
-    payload["phase"] = "rollback_failed"
-
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(
-        json.dumps(payload, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-        newline="\n",
-    )
-    temporary.replace(path)
+        updates["rollback_failed_phase"] = current_phase
+    transition_transaction_journal(path, "rollback_failed", updates)
 
 
 def _recovery_state(journal: dict) -> tuple[bool, bool]:
