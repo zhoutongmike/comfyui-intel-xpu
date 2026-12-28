@@ -59,6 +59,14 @@ def validate_preparation_plan(plan: dict, manifest: dict) -> None:
             )
         if not isinstance(digest, str) or not _SHA256_RE.fullmatch(digest):
             raise RuntimeError(f"Transaction plan has no valid target SHA256 for {name}.")
+        url = item.get("artifact_url")
+        if not isinstance(url, str) or not url.startswith(("https://", "http://")):
+            raise RuntimeError(f"Transaction plan has no supported artifact URL for {name}.")
+        previous_version = item.get("previous_version")
+        if previous_version is not None:
+            previous_digest = item.get("previous_artifact_sha256")
+            if not isinstance(previous_digest, str) or not _SHA256_RE.fullmatch(previous_digest):
+                raise RuntimeError(f"Transaction plan has no valid rollback SHA256 for {name}.")
 
     blockers = plan.get("rollback_blockers")
     if not isinstance(blockers, list):
@@ -191,6 +199,7 @@ def build_rollback_commands(
             "--no-input",
             "--no-index",
             "--no-deps",
+            "--require-hashes",
             "--force-reinstall",
             "--find-links", str(rollback_artifact_dir),
             "-r", str(rollback_requirements_file),
