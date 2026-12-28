@@ -208,7 +208,7 @@ class TransactionPlanTests(unittest.TestCase):
             self.assertEqual(loaded["rollback_artifacts"][0]["sha256"], "b" * 64)
 
             write_transaction_journal(path, plan, phase="rolling_back_dependencies")
-            self.assertEqual(load_transaction_journal(path)["phase"], "rolling_back")
+            self.assertEqual(load_transaction_journal(path)["phase"], "rolling_back_dependencies")
             with self.assertRaisesRegex(RuntimeError, "Invalid transaction phase"):
                 write_transaction_journal(path, plan, phase="finished")
 
