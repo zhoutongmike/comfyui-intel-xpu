@@ -41,7 +41,7 @@ def _transaction_lock(journal_path: Path):
         # msvcrt.locking locks a byte range and requires that byte to exist.
         if lock_path.stat().st_size == 0:
             stream.seek(0)
-            stream.write(b"\\0")
+            stream.write(b"\0")
             stream.flush()
         stream.seek(0)
         try:
