@@ -162,18 +162,35 @@ def build_pip_download_command(
 
 def build_pip_install_command(
     python_exe: Path,
-    requirements_file: Path,
+    plan: dict,
     artifact_dir: Path,
 ) -> list[str]:
-    """Install only pre-verified staged wheels, without dependency resolution."""
+    """Install only explicitly named, pre-verified local wheels.
+
+    Do not consume target-artifacts.txt here: it contains the original remote
+    artifact URLs for hash-locked downloading. Installation must be offline
+    and use the exact wheel filenames already verified in artifact_dir.
+    """
+    wheel_paths = []
+    for item in sorted(plan.get("install", []), key=lambda entry: entry["name"]):
+        filename = item.get("artifact_filename")
+        if not isinstance(filename, str) or Path(filename).name != filename or "\\" in filename:
+            raise RuntimeError(f"Unsafe staged wheel filename: {filename!r}")
+        wheel_path = artifact_dir / filename
+        if not wheel_path.is_file():
+            raise RuntimeError(f"Verified staged wheel is missing: {wheel_path}")
+        wheel_paths.append(str(wheel_path))
+
+    if not wheel_paths:
+        return []
+
     return [
         str(python_exe), "-m", "pip", "install",
         "--disable-pip-version-check",
         "--no-input",
         "--no-index",
         "--no-deps",
-        "--find-links", str(artifact_dir),
-        "-r", str(requirements_file),
+        *wheel_paths,
     ]
 
 
