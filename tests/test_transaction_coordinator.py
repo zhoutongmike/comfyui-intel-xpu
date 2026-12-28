@@ -1,0 +1,172 @@
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from scripts.transaction_coordinator import recover_transaction, run_transaction
+from scripts.update_transaction import (
+    load_transaction_journal,
+    transition_transaction_journal,
+    write_transaction_journal,
+)
+
+
+def make_plan():
+    return {
+        "install": [],
+        "rollback_requirements": [],
+        "rollback_blockers": [],
+        "newly_introduced": [],
+    }
+
+
+class CoordinatorTests(unittest.TestCase):
+    def test_successful_transaction_persists_every_phase(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            calls = []
+            result = run_transaction(
+                path,
+                make_plan(),
+                source_update=lambda: calls.append("source"),
+                dependency_install=lambda: calls.append("dependencies"),
+                verify=lambda: calls.append("verify"),
+                rollback_dependencies=lambda: calls.append("rollback-dependencies"),
+                rollback_source=lambda: calls.append("rollback-source"),
+                metadata={"target_version": "0.51.0", "target_commit": "abc123"},
+            )
+            self.assertEqual(result, "verified")
+            self.assertEqual(calls, ["source", "dependencies", "verify"])
+            journal = load_transaction_journal(path)
+            self.assertEqual(journal["phase"], "verified")
+            self.assertEqual(journal["metadata"]["target_version"], "0.51.0")
+
+    def test_dependency_failure_rolls_back_dependencies_then_source(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            calls = []
+
+            def fail_install():
+                calls.append("install")
+                raise RuntimeError("simulated pip failure")
+
+            with self.assertRaisesRegex(RuntimeError, "was rolled back"):
+                run_transaction(
+                    path, make_plan(),
+                    source_update=lambda: calls.append("source"),
+                    dependency_install=fail_install,
+                    verify=lambda: calls.append("verify"),
+                    rollback_dependencies=lambda: calls.append("rollback-dependencies"),
+                    rollback_source=lambda: calls.append("rollback-source"),
+                )
+            self.assertEqual(
+                calls,
+                ["source", "install", "rollback-dependencies", "rollback-source"],
+            )
+            journal = load_transaction_journal(path)
+            self.assertEqual(journal["phase"], "rolled_back")
+            self.assertIn("simulated pip failure", journal["last_error"])
+
+    def test_source_failure_only_rolls_back_source(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            calls = []
+
+            def fail_source():
+                calls.append("source")
+                raise RuntimeError("checkout failed")
+
+            with self.assertRaisesRegex(RuntimeError, "was rolled back"):
+                run_transaction(
+                    path, make_plan(),
+                    source_update=fail_source,
+                    dependency_install=lambda: calls.append("install"),
+                    verify=lambda: None,
+                    rollback_dependencies=lambda: calls.append("rollback-dependencies"),
+                    rollback_source=lambda: calls.append("rollback-source"),
+                )
+            self.assertEqual(calls, ["source", "rollback-source"])
+            self.assertEqual(load_transaction_journal(path)["phase"], "rolled_back")
+
+    def test_interrupted_dependency_install_recovers_after_process_restart(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            write_transaction_journal(path, make_plan())
+            transition_transaction_journal(path, "source_updating")
+            transition_transaction_journal(path, "source_updated")
+            transition_transaction_journal(path, "dependencies_installing")
+            calls = []
+            result = recover_transaction(
+                path,
+                rollback_dependencies=lambda: calls.append("rollback-dependencies"),
+                rollback_source=lambda: calls.append("rollback-source"),
+            )
+            self.assertEqual(result, "rolled_back")
+            self.assertEqual(calls, ["rollback-dependencies", "rollback-source"])
+            self.assertEqual(load_transaction_journal(path)["phase"], "rolled_back")
+
+    def test_interrupted_source_update_does_not_touch_dependencies(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            write_transaction_journal(path, make_plan())
+            transition_transaction_journal(path, "source_updating")
+            calls = []
+            recover_transaction(
+                path,
+                rollback_dependencies=lambda: calls.append("rollback-dependencies"),
+                rollback_source=lambda: calls.append("rollback-source"),
+            )
+            self.assertEqual(calls, ["rollback-source"])
+
+    def test_rollback_failure_remains_recoverable(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            write_transaction_journal(path, make_plan())
+            transition_transaction_journal(path, "source_updating")
+            transition_transaction_journal(path, "source_updated")
+            transition_transaction_journal(path, "dependencies_installing")
+
+            def fail_rollback():
+                raise RuntimeError("temporary rollback outage")
+
+            with self.assertRaisesRegex(RuntimeError, "temporary rollback outage"):
+                recover_transaction(
+                    path, fail_rollback, lambda: self.fail("source rollback must wait")
+                )
+            self.assertEqual(load_transaction_journal(path)["phase"], "rollback_failed")
+            calls = []
+            result = recover_transaction(
+                path,
+                lambda: calls.append("dependencies"),
+                lambda: calls.append("source"),
+            )
+            self.assertEqual(result, "rolled_back")
+            self.assertEqual(calls, ["dependencies", "source"])
+
+    def test_rejects_invalid_phase_transition(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            write_transaction_journal(path, make_plan())
+            with self.assertRaisesRegex(RuntimeError, "Invalid transaction phase transition"):
+                transition_transaction_journal(path, "dependencies_installed")
+
+    def test_terminal_transaction_is_not_rolled_back_again(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            write_transaction_journal(path, make_plan())
+            transition_transaction_journal(path, "rolled_back")
+            calls = []
+            self.assertEqual(
+                recover_transaction(
+                    path,
+                    lambda: calls.append("dependencies"),
+                    lambda: calls.append("source"),
+                ),
+                "rolled_back",
+            )
+            self.assertEqual(calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
