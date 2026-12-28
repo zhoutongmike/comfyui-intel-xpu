@@ -71,8 +71,11 @@ class RuntimeManifestTests(unittest.TestCase):
     def test_rejects_bad_hash(self):
         manifest = sample_manifest()
         manifest["protected_distributions"][0]["wheel_sha256"] = "not-a-hash"
-        with self.assertRaises(RuntimeError):
-            build_constraints(manifest)
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "manifest.json"
+            path.write_text(json.dumps(manifest), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "Invalid wheel SHA256"):
+                load_runtime_manifest(path)
 
     def test_rejects_duplicate_protected_names(self):
         manifest = sample_manifest()
