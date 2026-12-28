@@ -266,8 +266,19 @@ class PipResolverIntegrationTests(unittest.TestCase):
         # version pin and SHA256, then verify both identity and provenance.
         rollback_dir = self.root / "downloaded-rollback-artifacts"
         rollback_dir.mkdir()
+        rollback_command = build_pip_download_command(
+            self.python, rollback_file, rollback_dir
+        )
+        # Restrict rollback retrieval to the same controlled wheelhouse used
+        # to record the original artifact hash. Do not let pip substitute a
+        # same-version wheel from the public index.
+        rollback_command.extend([
+            "--no-index",
+            "--find-links",
+            base_url,
+        ])
         rollback_download = subprocess.run(
-            build_pip_download_command(self.python, rollback_file, rollback_dir),
+            rollback_command,
             text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
