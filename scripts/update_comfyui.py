@@ -227,7 +227,14 @@ def checkout_detached(repo: pygit2.Repository, commit: pygit2.Commit) -> None:
 
 def rollback(repo: pygit2.Repository, old_commit: pygit2.Commit) -> None:
     print("Attempting to restore the previous ComfyUI source revision ...")
-    checkout_detached(repo, old_commit)
+    # The updater checked that the worktree was clean before starting and
+    # created a backup branch before checkout. A failed SAFE checkout can
+    # leave the worktree and index partially updated, so rollback must force
+    # the old tree back into place before synchronizing the index and HEAD.
+    repo.checkout_tree(old_commit, strategy=pygit2.GIT_CHECKOUT_FORCE)
+    repo.index.read_tree(old_commit.tree)
+    repo.index.write()
+    repo.set_head(old_commit.id)
 
 
 def run() -> int:
