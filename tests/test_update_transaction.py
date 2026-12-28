@@ -167,12 +167,12 @@ class TransactionPlanTests(unittest.TestCase):
             self.assertEqual(records[0][2], expected)
 
     def test_rejects_same_version_different_build(self):
-        original_hash = hashlib.sha256(
-            make_wheel_bytes("comfy-aimdo", "0.6.2")
-        ).hexdigest()
+        original = make_wheel_bytes("comfy-aimdo", "0.6.2") + b"original-build-marker"
+        original_hash = hashlib.sha256(original).hexdigest()
+        different_build = make_wheel_bytes("comfy-aimdo", "0.6.2")
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            make_wheel(root / "comfy_aimdo-0.6.2-py3-none-any.whl", "comfy-aimdo", "0.6.2")
+            (root / "comfy_aimdo-0.6.2-py3-none-any.whl").write_bytes(different_build)
             with self.assertRaisesRegex(RuntimeError, "Missing exact rollback wheel"):
                 verify_rollback_artifacts(
                     ["comfy-aimdo==0.6.2"], root, {"comfy-aimdo": original_hash}
