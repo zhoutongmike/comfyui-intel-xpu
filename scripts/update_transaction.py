@@ -39,21 +39,31 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _valid_sha256(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-fA-F]{64}", value) is not None
+
+
 def _artifact_filename(url: str) -> str:
     parsed = urlparse(url)
     if parsed.scheme not in {"https", "http", "file"}:
         raise RuntimeError(f"Unsupported package artifact URL scheme: {parsed.scheme!r}")
     filename = Path(unquote(parsed.path)).name
-    if not filename:
-        raise RuntimeError(f"Package artifact URL has no filename: {url}")
+    if not filename or filename in {".", ".."} or "\\\\" in filename or "/" in filename:
+        raise RuntimeError(f"Package artifact URL has an unsafe filename: {url}")
     return filename
 
 
 def build_transaction_plan(
     pip_report: dict,
     installed_versions: dict[str, str],
+    installed_artifact_hashes: dict[str, str] | None = None,
 ) -> dict:
-    """Turn pip's --report output into an explicit install/rollback plan."""
+    """Turn pip's --report output into an explicit install/rollback plan.
+
+    installed_artifact_hashes maps installed distribution names to the SHA256
+    recorded in their direct_url.json archive_info. A missing hash is retained
+    as an explicit rollback blocker; version equality alone is not exact recovery.
+    """
     report_items = pip_report.get("install")
     if not isinstance(report_items, list):
         raise RuntimeError("pip install report has no valid 'install' list.")
@@ -62,6 +72,13 @@ def build_transaction_plan(
         canonicalize_name(name): version
         for name, version in installed_versions.items()
     }
+    original_hashes: dict[str, str] = {}
+    for name, digest in (installed_artifact_hashes or {}).items():
+        normalized = canonicalize_name(name)
+        if not _valid_sha256(digest):
+            raise RuntimeError(f"Invalid original artifact SHA256 for {name}.")
+        original_hashes[normalized] = digest.lower()
+
     planned: list[dict] = []
     seen: set[str] = set()
 
@@ -82,7 +99,7 @@ def build_transaction_plan(
 
         if not all(isinstance(value, str) and value for value in (name, version, url)):
             raise RuntimeError("pip report entry has incomplete package identity or URL.")
-        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", digest):
+        if not _valid_sha256(digest):
             raise RuntimeError(
                 f"pip report does not provide a valid SHA256 for {name}=={version}."
             )
@@ -92,11 +109,15 @@ def build_transaction_plan(
             raise RuntimeError(f"Duplicate package in pip install report: {name}")
         seen.add(normalized)
 
+        previous_version = installed.get(normalized)
         planned.append(
             {
                 "name": normalized,
                 "version": version,
-                "previous_version": installed.get(normalized),
+                "previous_version": previous_version,
+                "previous_artifact_sha256": (
+                    original_hashes.get(normalized) if previous_version is not None else None
+                ),
                 "artifact_url": url,
                 "artifact_filename": _artifact_filename(url),
                 "artifact_sha256": digest.lower(),
@@ -109,6 +130,12 @@ def build_transaction_plan(
         for item in planned
         if item["previous_version"] is not None
     ]
+    rollback_blockers = [
+        item["name"]
+        for item in planned
+        if item["previous_version"] is not None
+        and item["previous_artifact_sha256"] is None
+    ]
     newly_introduced = [
         item["name"]
         for item in planned
@@ -119,16 +146,17 @@ def build_transaction_plan(
         "schema_version": JOURNAL_SCHEMA_VERSION,
         "install": planned,
         "rollback_requirements": sorted(rollback_requirements),
+        "rollback_blockers": sorted(rollback_blockers),
         "newly_introduced": sorted(newly_introduced),
     }
 
 
 def verify_install_artifacts(plan: dict, artifact_dir: Path) -> list[tuple[str, str]]:
-    """Verify every planned target artifact exists and matches pip's report hash."""
+    """Verify target artifact hash and wheel metadata against pip's report."""
     verified: list[tuple[str, str]] = []
     for item in plan.get("install", []):
         filename = item["artifact_filename"]
-        if Path(filename).name != filename:
+        if Path(filename).name != filename or "\\\\" in filename:
             raise RuntimeError(f"Unsafe target artifact filename: {filename}")
         path = artifact_dir / filename
         if not path.is_file():
@@ -139,6 +167,12 @@ def verify_install_artifacts(plan: dict, artifact_dir: Path) -> list[tuple[str, 
             raise RuntimeError(
                 f"SHA256 mismatch for {item['name']}=={item['version']}: "
                 f"expected {expected}, found {actual}"
+            )
+        wheel_name, wheel_version = _wheel_identity(path)
+        if wheel_name != item["name"] or wheel_version != item["version"]:
+            raise RuntimeError(
+                f"Wheel metadata mismatch for {item['name']}=={item['version']}: "
+                f"found {wheel_name}=={wheel_version}"
             )
         verified.append((item["name"], actual))
     return verified
@@ -157,23 +191,24 @@ def _wheel_identity(path: Path) -> tuple[str, str]:
                 archive.read(metadata_files[0]).decode("utf-8")
             )
     except (OSError, BadZipFile, UnicodeDecodeError) as exc:
-        raise RuntimeError(f"Cannot inspect rollback wheel: {path}") from exc
+        raise RuntimeError(f"Cannot inspect wheel: {path}") from exc
 
     name = metadata.get("Name")
     version = metadata.get("Version")
     if not name or not version:
-        raise RuntimeError(f"Rollback wheel has incomplete package metadata: {path.name}")
+        raise RuntimeError(f"Wheel has incomplete package metadata: {path.name}")
     return canonicalize_name(name), version
 
 
 def verify_rollback_artifacts(
     rollback_requirements: list[str],
     artifact_dir: Path,
+    expected_sha256: dict[str, str],
 ) -> list[tuple[str, str, str]]:
-    """Find and verify one wheel matching every replaced installed distribution.
+    """Require rollback wheels to match both installed identity and original hash.
 
-    Returns (normalized package name, wheel filename, SHA256) records suitable
-    for inclusion in the transaction journal. Extra wheels are ignored.
+    Returns (normalized package name, wheel filename, SHA256). A same-version
+    wheel with a different or unknown hash is not accepted as exact recovery.
     """
     expected: dict[str, str] = {}
     for raw_requirement in rollback_requirements:
@@ -193,24 +228,40 @@ def verify_rollback_artifacts(
 
     if not expected:
         return []
+
+    normalized_hashes = {
+        canonicalize_name(name): digest
+        for name, digest in expected_sha256.items()
+    }
+    missing_hashes = sorted(
+        name for name in expected
+        if not _valid_sha256(normalized_hashes.get(name))
+    )
+    if missing_hashes:
+        raise RuntimeError(
+            "Exact rollback is unavailable because original SHA256 is missing for: "
+            + ", ".join(missing_hashes)
+        )
+
     if not artifact_dir.is_dir():
         raise RuntimeError(f"Rollback artifact directory is missing: {artifact_dir}")
 
     found: dict[str, tuple[str, str]] = {}
     for wheel_path in artifact_dir.glob("*.whl"):
         name, version = _wheel_identity(wheel_path)
-        if name not in expected:
+        if name not in expected or version != expected[name]:
             continue
-        if version != expected[name]:
+        actual = _sha256_file(wheel_path)
+        if actual != normalized_hashes[name].lower():
             continue
         if name in found:
-            raise RuntimeError(f"Multiple rollback wheels match {name}=={version}.")
-        found[name] = (wheel_path.name, _sha256_file(wheel_path))
+            raise RuntimeError(f"Multiple exact rollback wheels match {name}=={version}.")
+        found[name] = (wheel_path.name, actual)
 
     missing = sorted(set(expected) - set(found))
     if missing:
         raise RuntimeError(
-            "Missing verified rollback wheel(s): "
+            "Missing exact rollback wheel(s) matching the original SHA256: "
             + ", ".join(f"{name}=={expected[name]}" for name in missing)
         )
 
@@ -234,7 +285,12 @@ def write_transaction_journal(
     payload["phase"] = phase
     payload["schema_version"] = JOURNAL_SCHEMA_VERSION
     payload["rollback_artifacts"] = [
-        {"name": name, "filename": filename, "sha256": digest}
+        {
+            "name": name,
+            "filename": filename,
+            "sha256": digest,
+            "matches_original": True,
+        }
         for name, filename, digest in (rollback_artifacts or [])
     ]
 
@@ -263,6 +319,8 @@ def load_transaction_journal(path: Path) -> dict:
         raise RuntimeError("Transaction journal has no valid install plan.")
     if not isinstance(payload.get("rollback_requirements"), list):
         raise RuntimeError("Transaction journal has no valid rollback requirements.")
+    if not isinstance(payload.get("rollback_blockers", []), list):
+        raise RuntimeError("Transaction journal has invalid rollback blockers.")
     if not isinstance(payload.get("newly_introduced"), list):
         raise RuntimeError("Transaction journal has no valid newly introduced package list.")
     if not isinstance(payload.get("rollback_artifacts", []), list):
