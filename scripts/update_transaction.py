@@ -18,6 +18,8 @@ from zipfile import BadZipFile, ZipFile
 from pip._vendor.packaging.requirements import Requirement
 from pip._vendor.packaging.utils import canonicalize_name
 
+from scripts.installed_artifacts import collect_installed_artifacts
+
 
 JOURNAL_SCHEMA_VERSION = 1
 TRANSACTION_PHASES = {
@@ -149,6 +151,26 @@ def build_transaction_plan(
         "rollback_blockers": sorted(rollback_blockers),
         "newly_introduced": sorted(newly_introduced),
     }
+
+
+def build_transaction_plan_from_environment(
+    pip_report: dict,
+    distributions=None,
+) -> dict:
+    """Collect the current environment and build a provenance-aware plan.
+
+    This is the runtime entry point for the updater. The collector is read-only;
+    all installation and rollback decisions remain the caller's responsibility.
+    """
+    snapshot = collect_installed_artifacts(distributions=distributions)
+    plan = build_transaction_plan(
+        pip_report,
+        snapshot["installed_versions"],
+        snapshot["installed_artifact_hashes"],
+    )
+    plan["installed_provenance_schema_version"] = snapshot["schema_version"]
+    plan["installed_provenance"] = snapshot["provenance"]
+    return plan
 
 
 def verify_install_artifacts(plan: dict, artifact_dir: Path) -> list[tuple[str, str]]:
