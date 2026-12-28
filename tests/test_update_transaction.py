@@ -350,7 +350,10 @@ class TransactionPlanTests(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "transaction.json"
-            write_transaction_journal(path, plan)
+            write_transaction_journal(
+                path, plan,
+                rollback_artifacts=[("demo", "demo-1.0.whl", "a" * 64)],
+            )
             payload = json.loads(path.read_text(encoding="utf-8"))
             payload["rollback_requirements"] = ["demo==0.8"]
             path.write_text(json.dumps(payload), encoding="utf-8")
@@ -424,6 +427,59 @@ class TransactionPlanTests(unittest.TestCase):
             payload["install"].append(dict(payload["install"][0]))
             path.write_text(json.dumps(payload), encoding="utf-8")
             with self.assertRaisesRegex(RuntimeError, "duplicate install package"):
+                load_transaction_journal(path)
+
+
+
+    def test_journal_loader_rejects_non_string_rollback_failed_phase(self):
+        import json
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            write_transaction_journal(path, {
+                "install": [],
+                "rollback_requirements": [],
+                "rollback_blockers": [],
+                "newly_introduced": [],
+            })
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            payload["phase"] = "rollback_failed"
+            payload["failed_phase"] = "source_updating"
+            payload["rollback_failed_phase"] = []
+            path.write_text(json.dumps(payload), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "rollback_failed_phase"):
+                load_transaction_journal(path)
+
+    def test_journal_loader_rejects_non_string_last_error(self):
+        import json
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            write_transaction_journal(path, {
+                "install": [],
+                "rollback_requirements": [],
+                "rollback_blockers": [],
+                "newly_introduced": [],
+            })
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            payload["last_error"] = {"unexpected": "object"}
+            path.write_text(json.dumps(payload), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "last_error"):
+                load_transaction_journal(path)
+
+    def test_journal_loader_requires_rollback_artifact_for_each_known_original(self):
+        import json
+
+        target = make_wheel_bytes("demo", "1.1")
+        plan = build_transaction_plan(
+            {"install": [report_entry("demo", "1.1", "demo-1.1.whl", target)]},
+            {"demo": "1.0"},
+            {"demo": "a" * 64},
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            write_transaction_journal(path, plan)
+            with self.assertRaisesRegex(RuntimeError, "do not cover every package"):
                 load_transaction_journal(path)
 
 
