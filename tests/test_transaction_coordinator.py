@@ -266,8 +266,8 @@ class CoordinatorTests(unittest.TestCase):
             try:
                 self.assertEqual(child.stdout.readline().strip(), "LOCKED")
                 with self.assertRaises(TransactionLockError):
-                    with _transaction_lock(path):
-                        self.fail("second process must not acquire the lock")
+                    with _transaction_lock(path.with_name("another-transaction.json")):
+                        self.fail("another journal in the same directory must not acquire the lock")
             finally:
                 if child.poll() is None:
                     child.stdin.write("\\n")
