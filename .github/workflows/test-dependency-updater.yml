@@ -1,0 +1,51 @@
+name: Dependency updater tests
+
+on:
+  push:
+    branches:
+      - feature/comfyui-updater-prototype
+    paths:
+      - "scripts/dependency_update.py"
+      - "tests/test_dependency_update.py"
+      - "tests/test_pip_resolver.py"
+      - ".github/workflows/test-dependency-updater.yml"
+  pull_request:
+    paths:
+      - "scripts/dependency_update.py"
+      - "tests/test_dependency_update.py"
+      - "tests/test_pip_resolver.py"
+      - ".github/workflows/test-dependency-updater.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependency-updater-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-python313:
+    name: Windows / Python 3.13
+    runs-on: windows-2025
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13.14"
+          architecture: x64
+
+      - name: Run dependency planning and pip resolver tests
+        shell: pwsh
+        run: |
+          python --version
+          python -m pip --version
+          python -m unittest discover -s tests -p "test_dependency_update.py" -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p "test_pip_resolver.py" -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
