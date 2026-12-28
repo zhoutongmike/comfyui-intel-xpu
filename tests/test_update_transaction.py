@@ -313,7 +313,7 @@ class TransactionPlanTests(unittest.TestCase):
             }
             write_transaction_journal(path, plan)
             raw = path.read_bytes()
-            self.assertTrue(raw.endswith(b"\\n"))
+            self.assertTrue(raw.endswith(b"\n"))
             self.assertEqual(load_transaction_journal(path)["phase"], "prepared")
             with self.assertRaisesRegex(RuntimeError, "already exists"):
                 write_transaction_journal(path, plan)
