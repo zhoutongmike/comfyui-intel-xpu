@@ -168,6 +168,7 @@ def build_transaction_plan_from_environment(
         snapshot["installed_versions"],
         snapshot["installed_artifact_hashes"],
     )
+    plan["installed_versions"] = snapshot["installed_versions"]
     plan["installed_provenance_schema_version"] = snapshot["schema_version"]
     plan["installed_provenance"] = snapshot["provenance"]
     return plan
