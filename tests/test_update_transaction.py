@@ -209,7 +209,10 @@ class TransactionPlanTests(unittest.TestCase):
             self.assertEqual(loaded["rollback_artifacts"][0]["sha256"], "b" * 64)
 
             with self.assertRaisesRegex(RuntimeError, "already exists"):
-                write_transaction_journal(path, plan, phase="rolling_back_dependencies")
+                write_transaction_journal(
+                    path, plan, phase="rolling_back_dependencies",
+                    rollback_artifacts=rollback,
+                )
             self.assertEqual(load_transaction_journal(path)["phase"], "prepared")
             with self.assertRaisesRegex(RuntimeError, "Invalid transaction phase"):
                 write_transaction_journal(Path(temp) / "invalid.json", plan, phase="finished")
@@ -354,7 +357,10 @@ class TransactionPlanTests(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "transaction.json"
-            write_transaction_journal(path, plan)
+            write_transaction_journal(
+                path, plan,
+                rollback_artifacts=[("demo", "demo-1.0.whl", "a" * 64)],
+            )
             payload = json.loads(path.read_text(encoding="utf-8"))
             del payload["install"][0]["artifact_sha256"]
             path.write_text(json.dumps(payload), encoding="utf-8")
@@ -412,8 +418,11 @@ class TransactionPlanTests(unittest.TestCase):
             path = Path(temp) / "transaction.json"
             write_transaction_journal(
                 path, plan,
-                rollback_artifacts=[("demo", "demo-1.0.whl", "b" * 64)],
+                rollback_artifacts=[("demo", "demo-1.0.whl", "a" * 64)],
             )
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            payload["rollback_artifacts"][0]["sha256"] = "b" * 64
+            path.write_text(json.dumps(payload), encoding="utf-8")
             with self.assertRaisesRegex(RuntimeError, "does not match the original install plan"):
                 load_transaction_journal(path)
 
@@ -500,7 +509,13 @@ class TransactionPlanTests(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "transaction.json"
-            write_transaction_journal(path, plan)
+            write_transaction_journal(
+                path, plan,
+                rollback_artifacts=[("demo", "demo-1.0.whl", "a" * 64)],
+            )
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            payload["rollback_artifacts"] = []
+            path.write_text(json.dumps(payload), encoding="utf-8")
             with self.assertRaisesRegex(RuntimeError, "do not cover every package"):
                 load_transaction_journal(path)
 
