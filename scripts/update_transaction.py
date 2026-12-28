@@ -39,7 +39,7 @@ TRANSACTION_PHASES = {
 }
 
 TRANSACTION_TRANSITIONS = {
-    "prepared": {"source_updating", "rolled_back"},
+    "prepared": {"source_updating", "rolled_back", "rollback_failed"},
     "source_updating": {"source_updated", "rolling_back_source", "rollback_failed"},
     "source_updated": {"dependencies_installing", "rolling_back_source", "rollback_failed"},
     "dependencies_installing": {"dependencies_installed", "rolling_back_dependencies", "rollback_failed"},
@@ -315,15 +315,58 @@ def verify_rollback_artifacts(
     ]
 
 
-def _write_journal_payload(path: Path, payload: dict) -> None:
+def _fsync_parent_directory(directory: Path) -> None:
+    """Persist a directory entry where the platform exposes directory fsync.
+
+    Windows does not expose a portable directory-fsync operation through the
+    Python standard library. The journal file itself is still flushed before
+    replacement; POSIX platforms additionally flush the containing directory.
+    """
+    if os.name == "nt":
+        return
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    descriptor = os.open(directory, flags)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _write_journal_payload(
+    path: Path,
+    payload: dict,
+    *,
+    create_only: bool = False,
+) -> None:
+    """Durably stage JSON, then atomically publish it in the same directory."""
+    import tempfile
+
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(
-        json.dumps(payload, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-        newline="\n",
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+        dir=path.parent,
     )
-    temporary.replace(path)
+    temporary = Path(temporary_name)
+    try:
+        encoded = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(encoded)
+            stream.flush()
+            os.fsync(stream.fileno())
+
+        if create_only:
+            # Hard-link publication is atomic and, unlike replace(), never
+            # overwrites a journal created by another process.
+            os.link(temporary, path)
+            temporary.unlink()
+        else:
+            os.replace(temporary, path)
+
+        _fsync_parent_directory(path.parent)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
 
 
 def write_transaction_journal(
@@ -353,19 +396,14 @@ def write_transaction_journal(
         for name, filename, digest in (rollback_artifacts or [])
     ]
 
-    # Reserve the journal path atomically. A completed or interrupted prior
-    # transaction must never be silently replaced by a new transaction.
-    path.parent.mkdir(parents=True, exist_ok=True)
+    # Publish the complete initial journal atomically without replacing an
+    # existing transaction record.
     try:
-        descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        _write_journal_payload(path, payload, create_only=True)
     except FileExistsError as exc:
         raise RuntimeError(
             f"Transaction journal already exists; refusing to overwrite it: {path}"
         ) from exc
-    else:
-        os.close(descriptor)
-
-    _write_journal_payload(path, payload)
 
 
 _JOURNAL_MUTABLE_FIELDS = {
