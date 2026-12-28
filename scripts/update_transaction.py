@@ -17,6 +17,7 @@ from urllib.parse import unquote, urlparse
 from zipfile import BadZipFile, ZipFile
 
 from pip._vendor.packaging.requirements import Requirement
+from pip._vendor.packaging.version import InvalidVersion, Version
 from pip._vendor.packaging.utils import canonicalize_name
 
 from scripts.installed_artifacts import collect_installed_artifacts
@@ -445,33 +446,248 @@ def transition_transaction_journal(
     return payload
 
 
+def _validate_journal_string_list(
+    value: object,
+    field: str,
+    *,
+    normalize_names: bool = False,
+) -> list[str]:
+    if not isinstance(value, list) or any(
+        not isinstance(item, str) or not item for item in value
+    ):
+        raise RuntimeError(f"Transaction journal has an invalid {field} list.")
+    normalized = [
+        canonicalize_name(item) if normalize_names else item
+        for item in value
+    ]
+    if len(normalized) != len(set(normalized)):
+        raise RuntimeError(f"Transaction journal has duplicate entries in {field}.")
+    if normalize_names and normalized != value:
+        raise RuntimeError(f"Transaction journal {field} names are not canonical.")
+    return normalized
+
+
+def _validate_journal_version(value: object, field: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise RuntimeError(f"Transaction journal has an invalid {field}.")
+    try:
+        Version(value)
+    except InvalidVersion as exc:
+        raise RuntimeError(f"Transaction journal has an invalid {field}.") from exc
+    return value
+
+
+def _validate_journal_install_entries(payload: dict) -> dict[str, dict]:
+    entries = payload.get("install")
+    if not isinstance(entries, list):
+        raise RuntimeError("Transaction journal has no valid install plan.")
+
+    by_name: dict[str, dict] = {}
+    required_fields = {
+        "name",
+        "version",
+        "previous_version",
+        "previous_artifact_sha256",
+        "artifact_url",
+        "artifact_filename",
+        "artifact_sha256",
+    }
+    for index, entry in enumerate(entries):
+        if not isinstance(entry, dict) or not required_fields.issubset(entry):
+            raise RuntimeError(
+                f"Transaction journal install entry {index} is incomplete."
+            )
+        name = entry["name"]
+        if not isinstance(name, str) or not name or canonicalize_name(name) != name:
+            raise RuntimeError(
+                f"Transaction journal install entry {index} has a non-canonical name."
+            )
+        if name in by_name:
+            raise RuntimeError(f"Transaction journal has duplicate install package: {name}")
+        _validate_journal_version(entry["version"], f"install version for {name}")
+
+        previous_version = entry["previous_version"]
+        previous_digest = entry["previous_artifact_sha256"]
+        if previous_version is None:
+            if previous_digest is not None:
+                raise RuntimeError(
+                    f"New package {name} unexpectedly has an original artifact hash."
+                )
+        else:
+            _validate_journal_version(previous_version, f"previous version for {name}")
+            if previous_digest is not None and not _valid_sha256(previous_digest):
+                raise RuntimeError(
+                    f"Transaction journal has an invalid original artifact hash for {name}."
+                )
+
+        url = entry["artifact_url"]
+        if not isinstance(url, str) or not url:
+            raise RuntimeError(f"Transaction journal has an invalid artifact URL for {name}.")
+        filename = entry["artifact_filename"]
+        try:
+            expected_filename = _artifact_filename(url)
+        except RuntimeError as exc:
+            raise RuntimeError(
+                f"Transaction journal has an invalid artifact URL for {name}."
+            ) from exc
+        if filename != expected_filename:
+            raise RuntimeError(
+                f"Transaction journal artifact filename does not match URL for {name}."
+            )
+        if not _valid_sha256(entry["artifact_sha256"]):
+            raise RuntimeError(f"Transaction journal has an invalid artifact hash for {name}.")
+        by_name[name] = entry
+    return by_name
+
+
+def _validate_journal_rollback_artifacts(
+    records: object,
+    install_by_name: dict[str, dict],
+    rollback_versions: dict[str, str],
+) -> None:
+    if not isinstance(records, list):
+        raise RuntimeError("Transaction journal has invalid rollback artifact records.")
+    seen: set[str] = set()
+    for index, record in enumerate(records):
+        if not isinstance(record, dict):
+            raise RuntimeError(
+                f"Transaction journal rollback artifact {index} is not an object."
+            )
+        name = record.get("name")
+        filename = record.get("filename")
+        digest = record.get("sha256")
+        if (
+            not isinstance(name, str)
+            or canonicalize_name(name) != name
+            or name in seen
+            or not isinstance(filename, str)
+            or not filename
+            or Path(filename).name != filename
+            or "\\" in filename
+            or not _valid_sha256(digest)
+            or record.get("matches_original") is not True
+        ):
+            raise RuntimeError(
+                f"Transaction journal has an invalid rollback artifact record at index {index}."
+            )
+        seen.add(name)
+        install_entry = install_by_name.get(name)
+        if (
+            install_entry is None
+            or name not in rollback_versions
+            or install_entry["previous_version"] != rollback_versions[name]
+            or install_entry["previous_artifact_sha256"] is None
+            or install_entry["previous_artifact_sha256"].lower() != digest.lower()
+        ):
+            raise RuntimeError(
+                f"Rollback artifact record for {name} does not match the original install plan."
+            )
+
+
 def load_transaction_journal(path: Path) -> dict:
-    """Load and structurally validate a transaction journal."""
+    """Load and semantically validate a transaction journal before recovery."""
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise RuntimeError(f"Cannot read transaction journal: {path}") from exc
 
-    if not isinstance(payload, dict) or payload.get("schema_version") != JOURNAL_SCHEMA_VERSION:
+    if (
+        not isinstance(payload, dict)
+        or type(payload.get("schema_version")) is not int
+        or payload.get("schema_version") != JOURNAL_SCHEMA_VERSION
+    ):
         raise RuntimeError("Unsupported or invalid transaction journal schema.")
-    if payload.get("phase") not in TRANSACTION_PHASES:
+
+    phase = payload.get("phase")
+    if not isinstance(phase, str) or phase not in TRANSACTION_PHASES:
         raise RuntimeError("Transaction journal has an invalid phase.")
-    if not isinstance(payload.get("install"), list):
-        raise RuntimeError("Transaction journal has no valid install plan.")
-    if not isinstance(payload.get("rollback_requirements"), list):
+
+    install_by_name = _validate_journal_install_entries(payload)
+
+    rollback_raw = payload.get("rollback_requirements")
+    if not isinstance(rollback_raw, list):
         raise RuntimeError("Transaction journal has no valid rollback requirements.")
-    if not isinstance(payload.get("rollback_blockers", []), list):
-        raise RuntimeError("Transaction journal has invalid rollback blockers.")
-    if not isinstance(payload.get("newly_introduced"), list):
-        raise RuntimeError("Transaction journal has no valid newly introduced package list.")
-    if not isinstance(payload.get("rollback_artifacts", []), list):
-        raise RuntimeError("Transaction journal has invalid rollback artifact records.")
-    if not isinstance(payload.get("metadata", {}), dict):
+    rollback_versions: dict[str, str] = {}
+    for raw in rollback_raw:
+        if not isinstance(raw, str):
+            raise RuntimeError("Transaction journal has an invalid rollback requirement.")
+        try:
+            requirement = Requirement(raw)
+        except Exception as exc:
+            raise RuntimeError(
+                f"Transaction journal has an invalid rollback requirement: {raw!r}"
+            ) from exc
+        specifiers = list(requirement.specifier)
+        if (
+            requirement.extras
+            or requirement.marker
+            or requirement.url
+            or len(specifiers) != 1
+            or specifiers[0].operator != "=="
+            or "*" in specifiers[0].version
+        ):
+            raise RuntimeError(
+                f"Transaction journal rollback requirement is not an exact pin: {raw!r}"
+            )
+        name = canonicalize_name(requirement.name)
+        version = specifiers[0].version
+        _validate_journal_version(version, f"rollback version for {name}")
+        if name in rollback_versions or raw != f"{name}=={version}":
+            raise RuntimeError(
+                f"Transaction journal has a duplicate or non-canonical rollback pin: {raw!r}"
+            )
+        rollback_versions[name] = version
+
+    expected_rollback = {
+        name: entry["previous_version"]
+        for name, entry in install_by_name.items()
+        if entry["previous_version"] is not None
+    }
+    if rollback_versions != expected_rollback:
+        raise RuntimeError(
+            "Transaction journal rollback requirements do not match previous install versions."
+        )
+
+    blockers = _validate_journal_string_list(
+        payload.get("rollback_blockers"), "rollback blockers", normalize_names=True
+    )
+    expected_blockers = sorted(
+        name for name, entry in install_by_name.items()
+        if entry["previous_version"] is not None
+        and entry["previous_artifact_sha256"] is None
+    )
+    if blockers != expected_blockers:
+        raise RuntimeError(
+            "Transaction journal rollback blockers do not match original artifact provenance."
+        )
+
+    newly_introduced = _validate_journal_string_list(
+        payload.get("newly_introduced"), "newly introduced packages", normalize_names=True
+    )
+    expected_new = sorted(
+        name for name, entry in install_by_name.items()
+        if entry["previous_version"] is None
+    )
+    if newly_introduced != expected_new:
+        raise RuntimeError(
+            "Transaction journal newly introduced packages do not match the install plan."
+        )
+
+    metadata = payload.get("metadata")
+    if not isinstance(metadata, dict):
         raise RuntimeError("Transaction journal has invalid metadata.")
+
+    _validate_journal_rollback_artifacts(
+        payload.get("rollback_artifacts"), install_by_name, rollback_versions
+    )
+
     failed_phase = payload.get("failed_phase")
-    if failed_phase is not None and failed_phase not in TRANSACTION_PHASES - {
+    allowed_failed_phases = TRANSACTION_PHASES - {
         "verified", "rolled_back", "rollback_failed"
-    }:
+    }
+    if failed_phase is not None and (
+        not isinstance(failed_phase, str) or failed_phase not in allowed_failed_phases
+    ):
         raise RuntimeError("Transaction journal has an invalid failed_phase.")
     rollback_failed_phase = payload.get("rollback_failed_phase")
     if rollback_failed_phase is not None and rollback_failed_phase not in {
@@ -479,17 +695,10 @@ def load_transaction_journal(path: Path) -> dict:
         "rolling_back_source",
     }:
         raise RuntimeError("Transaction journal has an invalid rollback_failed_phase.")
-    if payload["phase"] == "rollback_failed" and not (
-        failed_phase or rollback_failed_phase
-    ):
-        raise RuntimeError("Failed transaction journal has no recovery phase evidence.")
-    for artifact in payload.get("rollback_artifacts", []):
-        if (
-            not isinstance(artifact, dict)
-            or not isinstance(artifact.get("name"), str)
-            or not isinstance(artifact.get("filename"), str)
-            or not _valid_sha256(artifact.get("sha256"))
-            or artifact.get("matches_original") is not True
-        ):
-            raise RuntimeError("Transaction journal has an invalid rollback artifact record.")
+    if phase == "rollback_failed" and not failed_phase:
+        raise RuntimeError("Failed transaction journal has no original failed_phase.")
+    if phase != "rollback_failed" and rollback_failed_phase is not None and not failed_phase:
+        raise RuntimeError("Rollback failure evidence has no original failed_phase.")
+
     return payload
+
