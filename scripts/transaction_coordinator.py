@@ -161,7 +161,15 @@ def _recover_transaction_locked(
         transition_transaction_journal(journal_path, "rolled_back")
         return "rolled_back"
     except Exception as exc:
-        _record_failure(journal_path, exc)
+        try:
+            _record_failure(journal_path, exc)
+        except Exception as journal_error:
+            raise RuntimeError(
+                f"Rollback failed ({type(exc).__name__}: {exc}); "
+                f"the failure could not be persisted to the transaction journal "
+                f"({type(journal_error).__name__}: {journal_error}). "
+                f"Do not retry automatically; inspect the environment and journal: {journal_path}"
+            ) from exc
         raise
 
 
