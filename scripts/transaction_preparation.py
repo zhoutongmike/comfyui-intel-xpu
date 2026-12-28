@@ -79,10 +79,25 @@ def write_artifact_requirement_files(
     validate_preparation_plan(plan, manifest)
 
     target_lines = []
+    rollback_by_name = {}
     for item in sorted(plan["install"], key=lambda entry: entry["name"]):
-        target_lines.append(f"{item['name']}=={item['version']}")
+        # Pin the exact artifact URL and digest from pip's --report. A version
+        # pin alone could select a different wheel build from the reported one.
+        target_lines.append(
+            f"{item['name']} @ {item['artifact_url']} "
+            f"--hash=sha256:{item['artifact_sha256']}"
+        )
+        if item.get("previous_version") is not None:
+            digest = item.get("previous_artifact_sha256")
+            if not isinstance(digest, str) or not _SHA256_RE.fullmatch(digest):
+                raise RuntimeError(
+                    f"Missing original artifact SHA256 for rollback package {item['name']}."
+                )
+            rollback_by_name[item["name"]] = (
+                f"{item['name']}=={item['previous_version']} --hash=sha256:{digest}"
+            )
 
-    rollback_lines = sorted(plan.get("rollback_requirements", []))
+    rollback_lines = sorted(rollback_by_name.values())
     staging_dir.mkdir(parents=True, exist_ok=True)
 
     target_path = staging_dir / "target-artifacts.txt"
@@ -130,6 +145,7 @@ def build_pip_download_command(
         "--disable-pip-version-check",
         "--no-input",
         "--no-deps",
+        "--require-hashes",
         "--only-binary=:all:",
         "--dest", str(artifact_dir),
         "-r", str(requirements_file),
