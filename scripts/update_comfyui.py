@@ -218,10 +218,10 @@ def obtain_release_tag(
 
 
 def checkout_detached(repo: pygit2.Repository, commit: pygit2.Commit) -> None:
-    # Update the index and worktree before moving HEAD. Calling set_head first
-    # leaves the index at the previous commit, which can make checkout_head(SAFE)
-    # refuse to update files even though HEAD has already moved.
+    # Synchronize the worktree and index before moving HEAD.
     repo.checkout_tree(commit, strategy=pygit2.GIT_CHECKOUT_SAFE)
+    repo.index.read_tree(commit.tree)
+    repo.index.write()
     repo.set_head(commit.id)
 
 
