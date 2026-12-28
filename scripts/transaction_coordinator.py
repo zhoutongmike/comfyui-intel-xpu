@@ -33,7 +33,7 @@ class TransactionLockError(RuntimeError):
 @contextmanager
 def _transaction_lock(journal_path: Path):
     """Hold an OS-level, non-blocking exclusive lock for one transaction journal."""
-    lock_path = journal_path.with_name(journal_path.name + ".lock")
+    lock_path = journal_path.parent / ".comfyui-update.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     stream = lock_path.open("a+b")
     locked = False
