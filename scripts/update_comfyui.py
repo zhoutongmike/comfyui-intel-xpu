@@ -120,7 +120,9 @@ def create_backup_branch(repo: pygit2.Repository, old_commit: pygit2.Commit) -> 
     return name
 
 
-def fetch_release_tag(remote: pygit2.Remote, version: str) -> pygit2.Commit:
+def fetch_release_tag(
+    repo: pygit2.Repository, remote: pygit2.Remote, version: str
+) -> pygit2.Commit:
     tag_name = f"v{version}"
     tag_ref = f"refs/tags/{tag_name}"
 
@@ -128,7 +130,7 @@ def fetch_release_tag(remote: pygit2.Remote, version: str) -> pygit2.Commit:
     remote.fetch([f"+{tag_ref}:{tag_ref}"])
 
     try:
-        tag_object = repo_object = remote.repo.revparse_single(tag_ref)
+        tag_object = repo.revparse_single(tag_ref)
     except (KeyError, ValueError) as exc:
         raise RuntimeError(
             f"Official release tag {tag_name} was not found after fetching."
@@ -142,7 +144,7 @@ def fetch_release_tag(remote: pygit2.Remote, version: str) -> pygit2.Commit:
 
 def checkout_detached(repo: pygit2.Repository, commit: pygit2.Commit) -> None:
     repo.checkout_tree(commit)
-    repo.set_head(commit.id)
+    repo.set_head(commit.id)  # An Oid sets HEAD to a detached commit.
 
 
 def rollback(repo: pygit2.Repository, old_commit: pygit2.Commit) -> None:
@@ -188,7 +190,7 @@ def run() -> int:
     backup_branch = None
 
     try:
-        target_commit = fetch_release_tag(remote, target_version)
+        target_commit = fetch_release_tag(repo, remote, target_version)
         backup_branch = create_backup_branch(repo, old_commit)
         print(f"Rollback branch created: {backup_branch}")
 
