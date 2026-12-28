@@ -1,0 +1,136 @@
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from scripts.dependency_update import (
+    build_constraints,
+    filter_protected_requirements,
+    load_runtime_manifest,
+    protected_versions,
+    write_requirement_plan,
+)
+
+
+def sample_manifest() -> dict:
+    return {
+        "schema_version": 1,
+        "target": {
+            "platform": "win32",
+            "architecture": "x86_64",
+            "python_abi": "cp313",
+            "gpu_target": "intel-arc-bmg",
+        },
+        "torch": {
+            "distribution": "torch",
+            "version": "2.14.1+xpu",
+            "build": "xpu",
+            "abi_minor": "2.14",
+        },
+        "protected_distributions": [
+            {
+                "distribution": "comfy-kitchen",
+                "version": "0.2.41",
+                "wheel": "comfy_kitchen-0.2.41-py3-none-any.whl",
+                "wheel_sha256": "e" * 64,
+            },
+            {
+                "distribution": "comfy-kitchen-xpu-runtime",
+                "version": "0.2.41",
+                "wheel": "comfy_kitchen_xpu_runtime-0.2.41-py3-none-any.whl",
+                "wheel_sha256": "5" * 64,
+            },
+            {
+                "distribution": "omni-xpu-kernel",
+                "version": "0.2.0b4+torch214.bmg",
+                "wheel": "omni_xpu_kernel-0.2.0b4+torch214.bmg-cp313-cp313-win_amd64.whl",
+                "wheel_sha256": "a" * 64,
+            },
+        ],
+    }
+
+
+class RuntimeManifestTests(unittest.TestCase):
+    def test_load_and_normalize_protected_names(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "manifest.json"
+            path.write_text(json.dumps(sample_manifest()), encoding="utf-8")
+            manifest = load_runtime_manifest(path)
+
+        pins = protected_versions(manifest)
+        self.assertEqual(pins["torch"], "2.14.1+xpu")
+        self.assertEqual(pins["comfy-kitchen"], "0.2.41")
+        self.assertEqual(pins["comfy-kitchen-xpu-runtime"], "0.2.41")
+        self.assertEqual(pins["omni-xpu-kernel"], "0.2.0b4+torch214.bmg")
+
+    def test_rejects_bad_hash(self):
+        manifest = sample_manifest()
+        manifest["protected_distributions"][0]["wheel_sha256"] = "not-a-hash"
+        with self.assertRaises(RuntimeError):
+            build_constraints(manifest)
+
+    def test_rejects_duplicate_protected_names(self):
+        manifest = sample_manifest()
+        duplicate = dict(manifest["protected_distributions"][0])
+        duplicate["distribution"] = "Comfy_Kitchen"
+        manifest["protected_distributions"].append(duplicate)
+        with self.assertRaises(RuntimeError):
+            protected_versions(manifest)
+
+
+class RequirementsPlanningTests(unittest.TestCase):
+    def test_filters_protected_direct_requirements_only(self):
+        manifest = sample_manifest()
+        source = """# upstream requirements
+torch
+comfy-kitchen==0.2.45
+comfyui-frontend-package==1.62.3
+comfy-aimdo==0.6.2
+some-extra>=1.0 ; python_version >= "3.10"
+"""
+        filtered, removed = filter_protected_requirements(source, manifest)
+
+        self.assertEqual(
+            filtered,
+            "comfyui-frontend-package==1.62.3\n"
+            "comfy-aimdo==0.6.2\n"
+            'some-extra>=1.0 ; python_version >= "3.10"\n',
+        )
+        self.assertEqual(removed, ["comfy-kitchen", "torch"])
+
+    def test_rejects_pip_directives_instead_of_guessing(self):
+        with self.assertRaisesRegex(RuntimeError, "Unsupported pip directive"):
+            filter_protected_requirements("-r other-requirements.txt\n", sample_manifest())
+
+    def test_constraints_are_exact_and_conflicts_are_rejected(self):
+        manifest = sample_manifest()
+        constraints = build_constraints(
+            manifest,
+            {"torchvision": "0.29.1+xpu", "torchaudio": "2.11.0+xpu"},
+        )
+        self.assertIn("torch==2.14.1+xpu\n", constraints)
+        self.assertIn("torchvision==0.29.1+xpu\n", constraints)
+        self.assertIn("torchaudio==2.11.0+xpu\n", constraints)
+        with self.assertRaisesRegex(RuntimeError, "conflicts"):
+            build_constraints(manifest, {"torch": "2.14.1"})
+
+    def test_writes_filtered_plan(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            manifest_path = root / "manifest.json"
+            manifest_path.write_text(json.dumps(sample_manifest()), encoding="utf-8")
+            req_path, constraints_path, removed = write_requirement_plan(
+                "torch\ncomfy-aimdo==0.6.2\n",
+                manifest_path,
+                root / "stage",
+            )
+
+            self.assertEqual(req_path.read_text(encoding="utf-8"), "comfy-aimdo==0.6.2\n")
+            self.assertIn("torch==2.14.1+xpu", constraints_path.read_text(encoding="utf-8"))
+            self.assertEqual(removed, ["torch"])
+
+
+if __name__ == "__main__":
+    unittest.main()
