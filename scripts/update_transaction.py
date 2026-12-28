@@ -24,12 +24,32 @@ from scripts.installed_artifacts import collect_installed_artifacts
 JOURNAL_SCHEMA_VERSION = 1
 TRANSACTION_PHASES = {
     "prepared",
+    "source_updating",
     "source_updated",
+    "dependencies_installing",
     "dependencies_installed",
+    "verifying",
     "verified",
-    "rolling_back",
+    "rolling_back_dependencies",
+    "dependencies_rolled_back",
+    "rolling_back_source",
     "rolled_back",
     "rollback_failed",
+}
+
+TRANSACTION_TRANSITIONS = {
+    "prepared": {"source_updating", "rolled_back"},
+    "source_updating": {"source_updated", "rolling_back_source", "rollback_failed"},
+    "source_updated": {"dependencies_installing", "rolling_back_source", "rollback_failed"},
+    "dependencies_installing": {"dependencies_installed", "rolling_back_dependencies", "rollback_failed"},
+    "dependencies_installed": {"verifying", "rolling_back_dependencies", "rollback_failed"},
+    "verifying": {"verified", "rolling_back_dependencies", "rollback_failed"},
+    "rolling_back_dependencies": {"dependencies_rolled_back", "rollback_failed"},
+    "dependencies_rolled_back": {"rolling_back_source", "rollback_failed"},
+    "rolling_back_source": {"rolled_back", "rollback_failed"},
+    "rollback_failed": {"rolling_back_dependencies", "rolling_back_source", "rolled_back"},
+    "verified": set(),
+    "rolled_back": set(),
 }
 
 
@@ -294,29 +314,7 @@ def verify_rollback_artifacts(
     ]
 
 
-def write_transaction_journal(
-    path: Path,
-    plan: dict,
-    phase: str = "prepared",
-    rollback_artifacts: list[tuple[str, str, str]] | None = None,
-) -> None:
-    """Atomically persist the transaction plan and its current phase."""
-    if phase not in TRANSACTION_PHASES:
-        raise RuntimeError(f"Invalid transaction phase: {phase}")
-
-    payload = dict(plan)
-    payload["phase"] = phase
-    payload["schema_version"] = JOURNAL_SCHEMA_VERSION
-    payload["rollback_artifacts"] = [
-        {
-            "name": name,
-            "filename": filename,
-            "sha256": digest,
-            "matches_original": True,
-        }
-        for name, filename, digest in (rollback_artifacts or [])
-    ]
-
+def _write_journal_payload(path: Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".tmp")
     temporary.write_text(
@@ -327,8 +325,60 @@ def write_transaction_journal(
     temporary.replace(path)
 
 
+def write_transaction_journal(
+    path: Path,
+    plan: dict,
+    phase: str = "prepared",
+    rollback_artifacts: list[tuple[str, str, str]] | None = None,
+    metadata: dict | None = None,
+) -> None:
+    """Atomically persist the plan, recovery metadata, and current phase."""
+    if phase not in TRANSACTION_PHASES:
+        raise RuntimeError(f"Invalid transaction phase: {phase}")
+    if metadata is not None and not isinstance(metadata, dict):
+        raise RuntimeError("Transaction metadata must be an object.")
+
+    payload = dict(plan)
+    payload["phase"] = phase
+    payload["schema_version"] = JOURNAL_SCHEMA_VERSION
+    payload["metadata"] = dict(metadata or {})
+    payload["rollback_artifacts"] = [
+        {
+            "name": name,
+            "filename": filename,
+            "sha256": digest,
+            "matches_original": True,
+        }
+        for name, filename, digest in (rollback_artifacts or [])
+    ]
+    _write_journal_payload(path, payload)
+
+
+def transition_transaction_journal(
+    path: Path,
+    phase: str,
+    updates: dict | None = None,
+) -> dict:
+    """Persist one validated phase transition without discarding journal data."""
+    if phase not in TRANSACTION_PHASES:
+        raise RuntimeError(f"Invalid transaction phase: {phase}")
+    payload = load_transaction_journal(path)
+    current = payload["phase"]
+    if phase not in TRANSACTION_TRANSITIONS[current]:
+        raise RuntimeError(
+            f"Invalid transaction phase transition: {current} -> {phase}"
+        )
+    if updates is not None:
+        if not isinstance(updates, dict):
+            raise RuntimeError("Transaction journal updates must be an object.")
+        payload.update(updates)
+    payload["phase"] = phase
+    _write_journal_payload(path, payload)
+    return payload
+
+
 def load_transaction_journal(path: Path) -> dict:
-    """Load and validate a previously written transaction journal."""
+    """Load and structurally validate a transaction journal."""
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
@@ -348,4 +398,15 @@ def load_transaction_journal(path: Path) -> dict:
         raise RuntimeError("Transaction journal has no valid newly introduced package list.")
     if not isinstance(payload.get("rollback_artifacts", []), list):
         raise RuntimeError("Transaction journal has invalid rollback artifact records.")
+    if not isinstance(payload.get("metadata", {}), dict):
+        raise RuntimeError("Transaction journal has invalid metadata.")
+    for artifact in payload.get("rollback_artifacts", []):
+        if (
+            not isinstance(artifact, dict)
+            or not isinstance(artifact.get("name"), str)
+            or not isinstance(artifact.get("filename"), str)
+            or not _valid_sha256(artifact.get("sha256"))
+            or artifact.get("matches_original") is not True
+        ):
+            raise RuntimeError("Transaction journal has an invalid rollback artifact record.")
     return payload
