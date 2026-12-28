@@ -270,7 +270,7 @@ class CoordinatorTests(unittest.TestCase):
                         self.fail("another journal in the same directory must not acquire the lock")
             finally:
                 if child.poll() is None:
-                    child.stdin.write("\\n")
+                    child.stdin.write("\n")
                     child.stdin.flush()
                     child.wait(timeout=10)
                 child.stdin.close()
