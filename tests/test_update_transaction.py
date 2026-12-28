@@ -321,6 +321,113 @@ class TransactionPlanTests(unittest.TestCase):
 
 
 
+    def test_journal_loader_rejects_incomplete_install_entry(self):
+        import json
+
+        target = make_wheel_bytes("demo", "1.1")
+        plan = build_transaction_plan(
+            {"install": [report_entry("demo", "1.1", "demo-1.1.whl", target)]},
+            {"demo": "1.0"},
+            {"demo": "a" * 64},
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            write_transaction_journal(path, plan)
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            del payload["install"][0]["artifact_sha256"]
+            path.write_text(json.dumps(payload), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "install entry 0 is incomplete"):
+                load_transaction_journal(path)
+
+    def test_journal_loader_rejects_rollback_plan_mismatch(self):
+        import json
+
+        target = make_wheel_bytes("demo", "1.1")
+        plan = build_transaction_plan(
+            {"install": [report_entry("demo", "1.1", "demo-1.1.whl", target)]},
+            {"demo": "1.0"},
+            {"demo": "a" * 64},
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            write_transaction_journal(path, plan)
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            payload["rollback_requirements"] = ["demo==0.8"]
+            path.write_text(json.dumps(payload), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "rollback requirements do not match"):
+                load_transaction_journal(path)
+
+    def test_journal_loader_rejects_inconsistent_package_classifications(self):
+        import json
+
+        target = make_wheel_bytes("demo", "1.1")
+        plan = build_transaction_plan(
+            {"install": [report_entry("demo", "1.1", "demo-1.1.whl", target)]},
+            {},
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            write_transaction_journal(path, plan)
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            payload["newly_introduced"] = []
+            path.write_text(json.dumps(payload), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "newly introduced packages do not match"):
+                load_transaction_journal(path)
+
+    def test_journal_loader_rejects_rollback_artifact_not_matching_original(self):
+        import json
+
+        target = make_wheel_bytes("demo", "1.1")
+        plan = build_transaction_plan(
+            {"install": [report_entry("demo", "1.1", "demo-1.1.whl", target)]},
+            {"demo": "1.0"},
+            {"demo": "a" * 64},
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            write_transaction_journal(
+                path, plan,
+                rollback_artifacts=[("demo", "demo-1.0.whl", "b" * 64)],
+            )
+            with self.assertRaisesRegex(RuntimeError, "does not match the original install plan"):
+                load_transaction_journal(path)
+
+    def test_journal_loader_rejects_non_integer_schema_version(self):
+        import json
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            write_transaction_journal(path, {
+                "install": [],
+                "rollback_requirements": [],
+                "rollback_blockers": [],
+                "newly_introduced": [],
+            })
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            payload["schema_version"] = True
+            path.write_text(json.dumps(payload), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "schema"):
+                load_transaction_journal(path)
+
+    def test_journal_loader_rejects_duplicate_install_packages(self):
+        import json
+
+        target = make_wheel_bytes("demo", "1.1")
+        plan = build_transaction_plan(
+            {"install": [report_entry("demo", "1.1", "demo-1.1.whl", target)]},
+            {},
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            write_transaction_journal(path, plan)
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            payload["install"].append(dict(payload["install"][0]))
+            path.write_text(json.dumps(payload), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "duplicate install package"):
+                load_transaction_journal(path)
+
+
+
 class EnvironmentTransactionIntegrationTests(unittest.TestCase):
     def test_collects_environment_provenance_into_plan(self):
         import json
