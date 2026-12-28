@@ -248,12 +248,14 @@ class CoordinatorTests(unittest.TestCase):
             path = Path(temp) / "transaction.json"
             write_transaction_journal(path, make_plan())
             transition_transaction_journal(path, "source_updating")
-            transition_transaction_journal(path, "rollback_failed", {
-                "failed_phase": "source_updating",
-                "rollback_failed_phase": "not-a-rollback-phase",
-            })
+            original = path.read_bytes()
             with self.assertRaisesRegex(RuntimeError, "rollback_failed_phase"):
-                load_transaction_journal(path)
+                transition_transaction_journal(path, "rollback_failed", {
+                    "failed_phase": "source_updating",
+                    "rollback_failed_phase": "not-a-rollback-phase",
+                })
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(load_transaction_journal(path)["phase"], "source_updating")
 
     def test_rejects_invalid_phase_transition(self):
         with tempfile.TemporaryDirectory() as temp:
