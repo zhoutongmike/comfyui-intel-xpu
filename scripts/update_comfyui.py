@@ -218,10 +218,11 @@ def obtain_release_tag(
 
 
 def checkout_detached(repo: pygit2.Repository, commit: pygit2.Commit) -> None:
-    # pygit2.Repository.set_head accepts an Oid and detaches HEAD.
-    # The bundled pygit2 1.20.1 does not expose set_head_detached().
+    # Update the index and worktree before moving HEAD. Calling set_head first
+    # leaves the index at the previous commit, which can make checkout_head(SAFE)
+    # refuse to update files even though HEAD has already moved.
+    repo.checkout_tree(commit, strategy=pygit2.GIT_CHECKOUT_SAFE)
     repo.set_head(commit.id)
-    repo.checkout_head(strategy=pygit2.GIT_CHECKOUT_SAFE)
 
 
 def rollback(repo: pygit2.Repository, old_commit: pygit2.Commit) -> None:
