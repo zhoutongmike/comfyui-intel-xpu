@@ -13,6 +13,7 @@ from scripts.update_transaction import (
     verify_install_artifacts,
     verify_rollback_artifacts,
     write_transaction_journal,
+    transition_transaction_journal,
 )
 
 
@@ -211,6 +212,44 @@ class TransactionPlanTests(unittest.TestCase):
             self.assertEqual(load_transaction_journal(path)["phase"], "rolling_back_dependencies")
             with self.assertRaisesRegex(RuntimeError, "Invalid transaction phase"):
                 write_transaction_journal(path, plan, phase="finished")
+
+    def test_journal_transition_rejects_updates_to_immutable_fields(self):
+        data = make_wheel_bytes("demo", "1.0")
+        plan = build_transaction_plan(
+            {"install": [report_entry("demo", "1.0", "demo-1.0.whl", data)]},
+            {},
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            write_transaction_journal(path, plan)
+            for field, value in (
+                ("schema_version", 999),
+                ("phase", "verified"),
+                ("install", []),
+                ("rollback_requirements", ["unexpected==1.0"]),
+                ("rollback_artifacts", []),
+            ):
+                with self.subTest(field=field):
+                    with self.assertRaisesRegex(RuntimeError, "immutable or unsupported"):
+                        transition_transaction_journal(path, "prepared", {field: value})
+            journal = load_transaction_journal(path)
+            self.assertEqual(journal["phase"], "prepared")
+            self.assertEqual(journal["install"][0]["name"], "demo")
+
+    def test_journal_transition_accepts_only_recovery_metadata_updates(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            write_transaction_journal(path, {
+                "install": [],
+                "rollback_requirements": [],
+                "rollback_blockers": [],
+                "newly_introduced": [],
+            })
+            updated = transition_transaction_journal(
+                path, "prepared", {"failed_phase": "prepared", "last_error": "test"}
+            )
+            self.assertEqual(updated["failed_phase"], "prepared")
+            self.assertEqual(updated["last_error"], "test")
 
 
 class EnvironmentTransactionIntegrationTests(unittest.TestCase):
