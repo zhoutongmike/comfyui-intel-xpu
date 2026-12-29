@@ -450,6 +450,38 @@ class TransactionPlanTests(unittest.TestCase):
             self.assertEqual(load_transaction_journal(path)["phase"], "prepared")
             self.assertEqual(list(Path(temp).glob(".*.tmp")), [])
 
+    def test_journal_directory_close_failure_keeps_replaced_record(self):
+        from unittest.mock import patch
+        import scripts.update_transaction as transaction_module
+
+        if transaction_module.os.name == "nt":
+            self.skipTest("Directory descriptors are not used on Windows.")
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            plan = {
+                "install": [],
+                "rollback_requirements": [],
+                "rollback_blockers": [],
+                "newly_introduced": [],
+            }
+            write_transaction_journal(path, plan)
+            original = path.read_bytes()
+
+            with patch.object(
+                transaction_module.os,
+                "close",
+                side_effect=OSError("simulated journal directory close failure"),
+            ):
+                with self.assertRaisesRegex(
+                    OSError, "simulated journal directory close failure"
+                ):
+                    transition_transaction_journal(path, "source_updating")
+
+            self.assertNotEqual(path.read_bytes(), original)
+            self.assertEqual(load_transaction_journal(path)["phase"], "source_updating")
+            self.assertEqual(list(Path(temp).glob(".*.tmp")), [])
+
     def test_journal_directory_fsync_failure_keeps_replaced_record(self):
         from unittest.mock import patch
         import scripts.update_transaction as transaction_module
