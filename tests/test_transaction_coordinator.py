@@ -392,6 +392,79 @@ class CoordinatorTests(unittest.TestCase):
             )
             self.assertEqual(calls, ["rollback-source"])
 
+    def test_recovers_after_initial_journal_link_before_temporary_unlink(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            journal_path = root / "transaction.json"
+            child_code = """
+import os
+import sys
+from pathlib import Path
+import scripts.update_transaction as update_transaction
+
+journal_path = Path(sys.argv[1])
+original_link = os.link
+
+def link_then_exit(source, destination):
+    original_link(source, destination)
+    # The journal name now exists, but the temporary hard-link name has not
+    # yet been removed by _write_journal_payload().
+    os._exit(76)
+
+update_transaction.os.link = link_then_exit
+update_transaction.write_transaction_journal(
+    journal_path,
+    {
+        "install": [],
+        "rollback_requirements": [],
+        "rollback_blockers": [],
+        "newly_introduced": [],
+    },
+)
+raise AssertionError("expected abrupt process exit")
+"""
+            child = subprocess.run(
+                [sys.executable, "-c", child_code, str(journal_path)],
+                cwd=Path(__file__).resolve().parents[1],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+
+            self.assertEqual(
+                child.returncode,
+                76,
+                msg=f"child stdout: {child.stdout}\\nchild stderr: {child.stderr}",
+            )
+            self.assertTrue(journal_path.exists())
+            self.assertEqual(
+                load_transaction_journal(journal_path)["phase"], "prepared"
+            )
+
+            # The process exited after hard-link publication and before
+            # removing the temporary name. Both names refer to the same inode.
+            temporary_files = list(root.glob(f".{journal_path.name}.*.tmp"))
+            self.assertEqual(len(temporary_files), 1)
+            self.assertEqual(
+                temporary_files[0].stat().st_ino, journal_path.stat().st_ino
+            )
+
+            calls = []
+            result = recover_transaction(
+                journal_path,
+                rollback_dependencies=lambda: calls.append("dependencies"),
+                rollback_source=lambda: calls.append("source"),
+            )
+
+            # A prepared journal is recoverable without running either rollback
+            # callback; the orphaned temporary name does not block recovery.
+            self.assertEqual(result, "rolled_back")
+            self.assertEqual(calls, [])
+            self.assertEqual(
+                load_transaction_journal(journal_path)["phase"], "rolled_back"
+            )
+            self.assertTrue(temporary_files[0].exists())
+
     def test_initial_journal_link_failure_does_not_publish_partial_record(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "transaction.json"
