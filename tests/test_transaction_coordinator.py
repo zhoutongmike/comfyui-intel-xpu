@@ -286,6 +286,101 @@ class CoordinatorTests(unittest.TestCase):
                 transition_transaction_journal(journal_path, "verified")
             self.assertEqual(load_transaction_journal(journal_path)["phase"], "verifying")
 
+    def test_dependency_rollback_is_idempotent_if_process_stops_before_phase_write(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            write_transaction_journal(path, make_plan())
+            for phase in (
+                "source_updating", "source_updated", "dependencies_installing",
+            ):
+                transition_transaction_journal(path, phase)
+
+            original_transition = transition_transaction_journal
+            interrupt_once = True
+
+            def interrupt_before_dependencies_phase(journal_path, phase, updates=None):
+                nonlocal interrupt_once
+                if phase == "dependencies_rolled_back" and interrupt_once:
+                    interrupt_once = False
+                    raise RuntimeError("simulated process interruption")
+                return original_transition(journal_path, phase, updates)
+
+            state = {"restored": False, "restore_effects": 0}
+            callback_calls = []
+
+            def rollback_dependencies():
+                callback_calls.append("dependencies")
+                if not state["restored"]:
+                    state["restored"] = True
+                    state["restore_effects"] += 1
+
+            with patch(
+                "scripts.transaction_coordinator.transition_transaction_journal",
+                side_effect=interrupt_before_dependencies_phase,
+            ):
+                with self.assertRaisesRegex(RuntimeError, "simulated process interruption"):
+                    recover_transaction(path, rollback_dependencies, lambda: None)
+
+            interrupted = load_transaction_journal(path)
+            self.assertEqual(interrupted["phase"], "rollback_failed")
+            self.assertEqual(
+                interrupted["rollback_failed_phase"], "rolling_back_dependencies"
+            )
+            self.assertTrue(state["restored"])
+
+            self.assertEqual(
+                recover_transaction(path, rollback_dependencies, lambda: None),
+                "rolled_back",
+            )
+            self.assertEqual(callback_calls, ["dependencies", "dependencies"])
+            self.assertEqual(state["restore_effects"], 1)
+            self.assertEqual(load_transaction_journal(path)["phase"], "rolled_back")
+
+    def test_source_rollback_is_idempotent_if_process_stops_before_terminal_phase_write(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            write_transaction_journal(path, make_plan())
+            transition_transaction_journal(path, "source_updating")
+
+            original_transition = transition_transaction_journal
+            interrupt_once = True
+
+            def interrupt_before_terminal_phase(journal_path, phase, updates=None):
+                nonlocal interrupt_once
+                if phase == "rolled_back" and interrupt_once:
+                    interrupt_once = False
+                    raise RuntimeError("simulated process interruption")
+                return original_transition(journal_path, phase, updates)
+
+            state = {"restored": False, "restore_effects": 0}
+            callback_calls = []
+
+            def rollback_source():
+                callback_calls.append("source")
+                if not state["restored"]:
+                    state["restored"] = True
+                    state["restore_effects"] += 1
+
+            with patch(
+                "scripts.transaction_coordinator.transition_transaction_journal",
+                side_effect=interrupt_before_terminal_phase,
+            ):
+                with self.assertRaisesRegex(RuntimeError, "simulated process interruption"):
+                    recover_transaction(path, lambda: None, rollback_source)
+
+            interrupted = load_transaction_journal(path)
+            self.assertEqual(interrupted["phase"], "rollback_failed")
+            self.assertEqual(interrupted["rollback_failed_phase"], "rolling_back_source")
+            self.assertTrue(state["restored"])
+
+            self.assertEqual(
+                recover_transaction(path, lambda: None, rollback_source),
+                "rolled_back",
+            )
+            self.assertEqual(callback_calls, ["source", "source"])
+            self.assertEqual(state["restore_effects"], 1)
+            self.assertEqual(load_transaction_journal(path)["phase"], "rolled_back")
+
     def test_terminal_transaction_is_not_rolled_back_again(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "transaction.json"
