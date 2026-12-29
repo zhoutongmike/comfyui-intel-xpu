@@ -522,6 +522,66 @@ class CoordinatorTests(unittest.TestCase):
             self.assertEqual(calls, [])
 
 
+    def test_recovers_after_child_process_exits_while_holding_transaction_lock(self):
+        with tempfile.TemporaryDirectory() as temp:
+            journal_path = Path(temp) / "transaction.json"
+            child_code = """
+import os
+import sys
+from pathlib import Path
+from scripts.transaction_coordinator import _transaction_lock
+from scripts.update_transaction import write_transaction_journal, transition_transaction_journal
+
+journal_path = Path(sys.argv[1])
+with _transaction_lock(journal_path):
+    write_transaction_journal(
+        journal_path,
+        {
+            "install": [],
+            "rollback_requirements": [],
+            "rollback_blockers": [],
+            "newly_introduced": [],
+        },
+    )
+    for phase in (
+        "source_updating",
+        "source_updated",
+        "dependencies_installing",
+    ):
+        transition_transaction_journal(journal_path, phase)
+    # Simulate abrupt process termination without running lock cleanup.
+    os._exit(73)
+"""
+            child = subprocess.run(
+                [sys.executable, "-c", child_code, str(journal_path)],
+                cwd=Path(__file__).resolve().parents[1],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+
+            self.assertEqual(
+                child.returncode,
+                73,
+                msg=f"child stdout: {child.stdout}\\nchild stderr: {child.stderr}",
+            )
+            self.assertEqual(
+                load_transaction_journal(journal_path)["phase"],
+                "dependencies_installing",
+            )
+
+            calls = []
+            result = recover_transaction(
+                journal_path,
+                rollback_dependencies=lambda: calls.append("dependencies"),
+                rollback_source=lambda: calls.append("source"),
+            )
+
+            self.assertEqual(result, "rolled_back")
+            self.assertEqual(calls, ["dependencies", "source"])
+            self.assertEqual(load_transaction_journal(journal_path)["phase"], "rolled_back")
+
+
     def test_transaction_lock_rejects_a_second_process(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "transaction.json"
