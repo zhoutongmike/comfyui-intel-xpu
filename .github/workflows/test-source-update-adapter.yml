@@ -9,6 +9,7 @@ on:
       - "scripts/update_comfyui.py"
       - "tests/test_source_update_adapter.py"
       - "tests/test_source_update_adapter_integration.py"
+      - "tests/test_source_update_adapter_integration.py"
       - ".github/workflows/test-source-update-adapter.yml"
   pull_request:
     paths:
