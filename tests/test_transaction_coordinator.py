@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -389,6 +391,39 @@ class CoordinatorTests(unittest.TestCase):
                 rollback_source=lambda: calls.append("rollback-source"),
             )
             self.assertEqual(calls, ["rollback-source"])
+
+    def test_journal_file_fsync_failure_preserves_previous_record(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            write_transaction_journal(path, make_plan())
+            original_bytes = path.read_bytes()
+            original_fsync = os.fsync
+
+            def fail_regular_file_fsync(descriptor):
+                # Fail only the staged journal file; do not interfere with a
+                # possible directory fsync on platforms that support it.
+                if stat.S_ISREG(os.fstat(descriptor).st_mode):
+                    raise OSError("simulated journal file fsync failure")
+                return original_fsync(descriptor)
+
+            with patch(
+                "scripts.update_transaction.os.fsync",
+                side_effect=fail_regular_file_fsync,
+            ):
+                with self.assertRaisesRegex(
+                    OSError, "simulated journal file fsync failure"
+                ):
+                    transition_transaction_journal(path, "source_updating")
+
+            # The candidate was never published: the previous durable record
+            # must remain byte-for-byte intact.
+            self.assertEqual(path.read_bytes(), original_bytes)
+            self.assertEqual(load_transaction_journal(path)["phase"], "prepared")
+
+            # The failed staging attempt must not leave a temporary file.
+            self.assertEqual(
+                list(path.parent.glob(f".{path.name}.*.tmp")), []
+            )
 
     def test_journal_replace_failure_preserves_previous_record_and_cleans_temporary_file(self):
         with tempfile.TemporaryDirectory() as temp:
