@@ -284,7 +284,7 @@ def build_source_update_operations(
         )
 
     def rollback_source() -> None:
-        repo, comfyui_dir = _open_repository(record)
+        repo, comfyui_dir = _open_repository(record, expected_root)
         old_commit = _resolve_commit(repo, record["old_commit"])
         target_commit = _resolve_commit(repo, record["target_commit"])
         current = _head_commit(repo)
