@@ -187,8 +187,8 @@ class SourceUpdateAdapterIntegrationTests(unittest.TestCase):
             self.signature,
             self.signature,
             "unexpected revision",
-            self.repo[self.old].tree,
-            [self.repo[self.old]],
+            self.repo[self.old].tree.id,
+            [self.old],
         )
         self.repo.set_head(unexpected)
 
