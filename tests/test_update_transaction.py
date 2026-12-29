@@ -658,7 +658,6 @@ class TransactionPlanTests(unittest.TestCase):
 
             def fail_fdopen(descriptor, mode):
                 descriptors.append(descriptor)
-                os.close(descriptor)
                 raise OSError("simulated journal fdopen failure")
 
             with patch.object(
@@ -672,6 +671,8 @@ class TransactionPlanTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), original)
             self.assertEqual(load_transaction_journal(path)["phase"], "prepared")
             self.assertEqual(len(descriptors), 1)
+            with self.assertRaises(OSError):
+                os.fstat(descriptors[0])
             self.assertEqual(list(Path(temp).glob(".*.tmp")), [])
 
     def test_journal_temporary_creation_failure_preserves_previous_record(self):
