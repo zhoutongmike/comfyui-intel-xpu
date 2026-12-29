@@ -31,6 +31,7 @@ TRANSACTION_PHASES = {
     "dependencies_installing",
     "dependencies_installed",
     "verifying",
+    "committing_baseline",
     "verified",
     "rolling_back_dependencies",
     "dependencies_rolled_back",
@@ -45,7 +46,8 @@ TRANSACTION_TRANSITIONS = {
     "source_updated": {"dependencies_installing", "rolling_back_source", "rollback_failed"},
     "dependencies_installing": {"dependencies_installed", "rolling_back_dependencies", "rollback_failed"},
     "dependencies_installed": {"verifying", "rolling_back_dependencies", "rollback_failed"},
-    "verifying": {"verified", "rolling_back_dependencies", "rollback_failed"},
+    "verifying": {"committing_baseline", "rolling_back_dependencies", "rollback_failed"},
+    "committing_baseline": {"verified"},
     "rolling_back_dependencies": {"dependencies_rolled_back", "rollback_failed"},
     "dependencies_rolled_back": {"rolling_back_source", "rollback_failed"},
     "rolling_back_source": {"rolled_back", "rollback_failed"},
@@ -380,6 +382,7 @@ def write_transaction_journal(
     phase: str = "prepared",
     rollback_artifacts: list[tuple[str, str, str]] | None = None,
     metadata: dict | None = None,
+    baseline_commit: dict | None = None,
 ) -> None:
     """Atomically persist the plan, recovery metadata, and current phase."""
     if phase not in TRANSACTION_PHASES:
@@ -391,6 +394,8 @@ def write_transaction_journal(
     payload["phase"] = phase
     payload["schema_version"] = JOURNAL_SCHEMA_VERSION
     payload["metadata"] = dict(metadata or {})
+    if baseline_commit is not None:
+        payload["baseline_commit"] = baseline_commit
     payload["rollback_artifacts"] = [
         {
             "name": name,
@@ -698,6 +703,37 @@ def _validate_transaction_journal_payload(payload: object) -> dict:
     metadata = payload.get("metadata")
     if not isinstance(metadata, dict):
         raise RuntimeError("Transaction journal has invalid metadata.")
+
+    baseline_commit = payload.get("baseline_commit")
+    if baseline_commit is not None:
+        if not isinstance(baseline_commit, dict):
+            raise RuntimeError("Transaction journal has invalid baseline_commit.")
+        required = {"path", "old_payload", "old_sha256", "new_payload", "new_sha256"}
+        if set(baseline_commit) != required:
+            raise RuntimeError("Transaction journal baseline_commit is incomplete.")
+        baseline_path = baseline_commit["path"]
+        if not isinstance(baseline_path, str) or not baseline_path:
+            raise RuntimeError("Transaction journal has an invalid baseline path.")
+        old_payload = baseline_commit["old_payload"]
+        old_digest = baseline_commit["old_sha256"]
+        new_payload = baseline_commit["new_payload"]
+        new_digest = baseline_commit["new_sha256"]
+        from scripts.managed_baseline import (
+            managed_baseline_digest,
+            validate_managed_artifact_baseline,
+        )
+        normalized_new = validate_managed_artifact_baseline(new_payload)
+        if normalized_new != new_payload or managed_baseline_digest(new_payload) != new_digest:
+            raise RuntimeError("Transaction journal candidate baseline digest is invalid.")
+        if old_payload is None:
+            if old_digest is not None:
+                raise RuntimeError("Transaction journal has an invalid previous baseline digest.")
+        else:
+            normalized_old = validate_managed_artifact_baseline(old_payload)
+            if normalized_old != old_payload or managed_baseline_digest(old_payload) != old_digest:
+                raise RuntimeError("Transaction journal previous baseline digest is invalid.")
+    elif phase == "committing_baseline":
+        raise RuntimeError("Baseline commit phase has no recovery payload.")
 
     rollback_artifacts = payload.get("rollback_artifacts")
     _validate_journal_rollback_artifacts(
