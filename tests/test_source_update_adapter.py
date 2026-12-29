@@ -57,6 +57,16 @@ class SourceUpdateAdapterTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "absolute"):
                 validate_source_update_metadata(metadata)
 
+    def test_callback_builder_requires_independently_trusted_root(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            metadata = self.make_metadata(root)
+            with self.assertRaisesRegex(RuntimeError, "caller's expected Portable root"):
+                build_source_update_operations(
+                    metadata,
+                    expected_portable_root=root / "another-portable",
+                )
+
     def test_metadata_rejects_invalid_commit_version_and_branch(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -102,7 +112,7 @@ class SourceUpdateAdapterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             metadata, repo, old, target, current, mocks = self._operations(root, "1" * 40)
-            ops = build_source_update_operations(metadata)
+            ops = build_source_update_operations(metadata, expected_portable_root=root)
             ops.source_update()
             mocks["checkout"].assert_called_once_with(repo, target)
             mocks["backup"].assert_called_once_with(repo, metadata["backup_branch"], old)
