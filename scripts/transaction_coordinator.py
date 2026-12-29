@@ -2,6 +2,21 @@
 
 Operations are injected callbacks so this module can be tested without touching
 ComfyUI, Git worktrees, or a real Python environment.
+
+Rollback callback contract:
+- rollback_dependencies and rollback_source may be invoked more than once. A
+  process can stop after a callback changes the environment but before the
+  corresponding journal phase is durably written.
+- Both rollback callbacks must therefore be idempotent: repeating a completed
+  rollback must converge on the same intended pre-update state without causing
+  additional changes or damaging unrelated state.
+- A callback must verify the resulting environment itself and raise an exception
+  if it cannot establish the intended state. Returning normally is treated as
+  success by the coordinator; the coordinator does not inspect the worktree or
+  installed packages on the callback behalf.
+- Rollback callbacks must use the transaction recorded baseline (for example,
+  the original source revision or exact package artifacts), not a moving latest
+  target.
 """
 from __future__ import annotations
 
@@ -22,6 +37,7 @@ from scripts.managed_baseline import (
 )
 
 
+# Callbacks are synchronous. Return values are ignored; failures must raise.
 Operation = Callable[[], object]
 _ROLLBACK_PHASES = {
     "rolling_back_dependencies",
@@ -261,7 +277,13 @@ def recover_transaction(
     *,
     expected_baseline_path: Path | None = None,
 ) -> str:
-    """Acquire exclusive ownership, then resume interrupted transaction rollback."""
+    """Resume rollback while holding the exclusive transaction lock.
+
+    rollback_dependencies and rollback_source may be called again after
+    interruption, including when a previous invocation completed but its
+    journal phase write did not. They must be idempotent and verify the intended
+    restored state before returning normally.
+    """
     with _transaction_lock(journal_path):
         return _recover_transaction_locked(
             journal_path,
@@ -285,7 +307,13 @@ def run_transaction(
     baseline_commit: dict | None = None,
     expected_baseline_path: Path | None = None,
 ) -> str:
-    """Execute source + dependency update under an exclusive transaction lock."""
+    """Execute source + dependency update under an exclusive transaction lock.
+
+    The rollback callbacks may be invoked during automatic recovery and may be
+    invoked again by a later explicit recovery after interruption. They must be
+    idempotent, restore the exact transaction-recorded state, and raise if
+    restoration cannot be verified. Callback return values are ignored.
+    """
     with _transaction_lock(journal_path):
         return _run_transaction_locked(
             journal_path,
