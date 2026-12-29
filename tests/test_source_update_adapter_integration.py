@@ -75,7 +75,7 @@ class SourceUpdateAdapterIntegrationTests(unittest.TestCase):
             self.signature,
             "target release",
             target_tree,
-            [self.repo[self.old]],
+            [self.old],
         )
 
         # Restore the actual checkout to the old revision. The target commit
