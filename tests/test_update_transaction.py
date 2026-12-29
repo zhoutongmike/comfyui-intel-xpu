@@ -601,6 +601,39 @@ class TransactionPlanTests(unittest.TestCase):
             self.assertTrue(cleanup_attempts[0].exists())
             cleanup_attempts[0].unlink()
 
+    def test_initial_journal_unlink_failure_keeps_published_record_recoverable(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            plan = {
+                "install": [],
+                "rollback_requirements": [],
+                "rollback_blockers": [],
+                "newly_introduced": [],
+            }
+            real_unlink = Path.unlink
+            unlink_attempts = []
+
+            def fail_first_temporary_unlink(candidate, *args, **kwargs):
+                if candidate.name.startswith(f".{path.name}.") and candidate.suffix == ".tmp":
+                    unlink_attempts.append(candidate)
+                    if len(unlink_attempts) == 1:
+                        raise OSError("simulated initial journal unlink failure")
+                return real_unlink(candidate, *args, **kwargs)
+
+            with patch.object(Path, "unlink", new=fail_first_temporary_unlink):
+                with self.assertRaisesRegex(
+                    OSError, "simulated initial journal unlink failure"
+                ):
+                    write_transaction_journal(path, plan)
+
+            self.assertTrue(path.exists())
+            self.assertEqual(load_transaction_journal(path)["phase"], "prepared")
+            self.assertEqual(len(unlink_attempts), 2)
+            self.assertFalse(unlink_attempts[0].exists())
+            self.assertEqual(list(Path(temp).glob(".*.tmp")), [])
+
     def test_initial_journal_publication_is_complete_and_exclusive(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "transaction.json"
