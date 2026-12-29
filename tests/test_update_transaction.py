@@ -375,6 +375,54 @@ class TransactionPlanTests(unittest.TestCase):
             self.assertEqual(load_transaction_journal(path)["phase"], "prepared")
             self.assertEqual(list(Path(temp).glob(".*.tmp")), [])
 
+    def test_journal_flush_failure_preserves_previous_record_and_cleans_temp(self):
+        from unittest.mock import patch
+        import scripts.update_transaction as transaction_module
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            plan = {
+                "install": [],
+                "rollback_requirements": [],
+                "rollback_blockers": [],
+                "newly_introduced": [],
+            }
+            write_transaction_journal(path, plan)
+            original = path.read_bytes()
+            real_fdopen = transaction_module.os.fdopen
+
+            class FailingFlushWriter:
+                def __init__(self, stream):
+                    self.stream = stream
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, exc_type, exc_value, traceback):
+                    self.stream.close()
+
+                def write(self, data):
+                    return self.stream.write(data)
+
+                def flush(self):
+                    raise OSError("simulated journal flush failure")
+
+                def fileno(self):
+                    return self.stream.fileno()
+
+            def failing_fdopen(descriptor, mode):
+                return FailingFlushWriter(real_fdopen(descriptor, mode))
+
+            with patch.object(
+                transaction_module.os, "fdopen", side_effect=failing_fdopen
+            ):
+                with self.assertRaisesRegex(OSError, "simulated journal flush failure"):
+                    transition_transaction_journal(path, "source_updating")
+
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(load_transaction_journal(path)["phase"], "prepared")
+            self.assertEqual(list(Path(temp).glob(".*.tmp")), [])
+
     def test_initial_journal_publication_is_complete_and_exclusive(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "transaction.json"
