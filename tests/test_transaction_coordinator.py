@@ -714,7 +714,7 @@ class CoordinatorTests(unittest.TestCase):
             ):
                 transition_transaction_journal(journal_path, phase)
 
-            corrupted_bytes = b"{\\"schema_version\\": 1, invalid json"
+            corrupted_bytes = b'{"schema_version": 1, invalid json'
             baseline_path.write_bytes(corrupted_bytes)
             with self.assertRaisesRegex(RuntimeError, "Cannot read managed artifact baseline"):
                 recover_transaction(journal_path, lambda: None, lambda: None)
