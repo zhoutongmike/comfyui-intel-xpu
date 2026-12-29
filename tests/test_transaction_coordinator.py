@@ -641,7 +641,7 @@ raise AssertionError("expected abrupt process exit")
             # authoritative journal or require it to be removed.
             self.assertTrue(temporary_path.exists())
             self.assertEqual(
-                json.loads(temporary_path.read_text(encoding="utf-8"))["phase"],
+                load_transaction_journal(temporary_path)["phase"],
                 "prepared",
             )
 
