@@ -94,7 +94,7 @@ class SourceUpdateAdapterTests(unittest.TestCase):
         current.id = pygit2.Oid(hex=head_id)
         patches = [
             patch("scripts.source_update_adapter._open_repository", return_value=(repo, comfyui_dir)),
-            patch("scripts.source_update_adapter._resolve_commit", side_effect=lambda _repo, oid: old if oid == old.id.hex else target),
+            patch("scripts.source_update_adapter._resolve_commit", side_effect=lambda _repo, oid: old if oid == str(old.id) else target),
             patch("scripts.source_update_adapter._head_commit", return_value=current),
             patch("scripts.source_update_adapter._verify_revision"),
             patch("scripts.source_update_adapter._ensure_backup_branch"),
@@ -119,7 +119,7 @@ class SourceUpdateAdapterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             metadata, repo, old, target, current, mocks = self._operations(root, "2" * 40)
-            ops = build_source_update_operations(metadata)
+            ops = build_source_update_operations(metadata, expected_portable_root=root)
             ops.source_update()
             mocks["checkout"].assert_not_called()
             mocks["verify"].assert_called_once_with(repo, root / "ComfyUI", target, "0.50.0")
@@ -129,7 +129,7 @@ class SourceUpdateAdapterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             metadata, repo, old, target, current, mocks = self._operations(root, "3" * 40)
-            ops = build_source_update_operations(metadata)
+            ops = build_source_update_operations(metadata, expected_portable_root=root)
             with self.assertRaisesRegex(RuntimeError, "neither the recorded old"):
                 ops.source_update()
             mocks["checkout"].assert_not_called()
@@ -138,14 +138,14 @@ class SourceUpdateAdapterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             metadata, repo, old, target, current, mocks = self._operations(root, "2" * 40)
-            ops = build_source_update_operations(metadata)
+            ops = build_source_update_operations(metadata, expected_portable_root=root)
             ops.rollback_source()
             mocks["rollback"].assert_called_once_with(repo, old)
             mocks["verify"].assert_called_once_with(repo, root / "ComfyUI", old, "0.49.0")
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             metadata, repo, old, target, current, mocks = self._operations(root, "1" * 40)
-            ops = build_source_update_operations(metadata)
+            ops = build_source_update_operations(metadata, expected_portable_root=root)
             ops.rollback_source()
             mocks["rollback"].assert_not_called()
             mocks["verify"].assert_called_once_with(repo, root / "ComfyUI", old, "0.49.0")
@@ -154,7 +154,7 @@ class SourceUpdateAdapterTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             metadata, repo, old, target, current, mocks = self._operations(root, "3" * 40)
-            ops = build_source_update_operations(metadata)
+            ops = build_source_update_operations(metadata, expected_portable_root=root)
             with self.assertRaisesRegex(RuntimeError, "neither the recorded"):
                 ops.rollback_source()
             mocks["rollback"].assert_not_called()
