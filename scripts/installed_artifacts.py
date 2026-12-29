@@ -16,6 +16,10 @@ from typing import Iterable
 from urllib.parse import urlparse
 
 from pip._vendor.packaging.utils import canonicalize_name
+from scripts.managed_baseline import (
+    MANAGED_BASELINE_SCHEMA_VERSION,
+    read_managed_artifact_baseline_payload,
+)
 
 
 PROVENANCE_SCHEMA_VERSION = 1
@@ -65,62 +69,19 @@ def _recorded_archive_sha256(direct_url_text: str | None) -> tuple[str | None, s
 
 
 def load_managed_artifact_baseline(path: Path) -> dict[str, dict]:
-    """Load and strictly validate a baseline created by the updater.
-
-    The baseline is evidence of which wheel this updater previously verified and
-    installed. It is not an independent attestation of the current installed
-    files; callers must only use a baseline maintained by this updater.
-    """
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-        raise RuntimeError(f"Cannot read managed artifact baseline: {path}") from exc
-
-    if not isinstance(payload, dict) or type(payload.get("schema_version")) is not int:
-        raise RuntimeError("Managed artifact baseline has an invalid schema.")
-    if payload["schema_version"] != MANAGED_BASELINE_SCHEMA_VERSION:
-        raise RuntimeError("Unsupported managed artifact baseline schema version.")
-
-    artifacts = payload.get("artifacts")
-    if not isinstance(artifacts, list):
-        raise RuntimeError("Managed artifact baseline has no valid artifacts list.")
-
-    result: dict[str, dict] = {}
-    for index, item in enumerate(artifacts):
-        if not isinstance(item, dict):
-            raise RuntimeError(f"Managed artifact baseline entry {index} is invalid.")
-
-        raw_name = item.get("name")
-        version = item.get("version")
-        filename = item.get("filename")
-        url = item.get("url")
-        digest = item.get("sha256")
-        if not all(isinstance(value, str) and value for value in
-                   (raw_name, version, filename, url)):
-            raise RuntimeError(f"Managed artifact baseline entry {index} is incomplete.")
-
-        name = canonicalize_name(raw_name)
-        if name in result:
-            raise RuntimeError(f"Duplicate managed artifact baseline entry: {name}")
-        if not _SHA256_RE.fullmatch(digest or ""):
-            raise RuntimeError(f"Managed artifact baseline has invalid SHA256 for {name}.")
-        if Path(filename).name != filename or "\\" in filename or filename in {".", ".."}:
-            raise RuntimeError(f"Managed artifact baseline has unsafe filename for {name}.")
-
-        parsed = urlparse(url)
-        if parsed.scheme not in {"https", "http", "file"}:
-            raise RuntimeError(f"Managed artifact baseline has unsupported URL for {name}.")
-        if Path(parsed.path).name != filename:
-            raise RuntimeError(f"Managed artifact baseline filename does not match URL for {name}.")
-
-        result[name] = {
-            "version": version,
-            "filename": filename,
-            "url": url,
-            "sha256": digest.lower(),
+    """Load a strictly validated baseline written by this updater."""
+    payload = read_managed_artifact_baseline_payload(path)
+    if payload is None:
+        raise RuntimeError(f"Managed artifact baseline does not exist: {path}")
+    return {
+        item["name"]: {
+            "version": item["version"],
+            "filename": item["filename"],
+            "url": item["url"],
+            "sha256": item["sha256"],
         }
-
-    return result
+        for item in payload["artifacts"]
+    }
 
 
 def collect_installed_artifacts(
