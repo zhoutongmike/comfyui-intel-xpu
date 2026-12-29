@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
-from types import SimpleNamespace
+import pygit2
 
 from scripts.source_update_adapter import (
     SOURCE_METADATA_SCHEMA_VERSION,
@@ -76,10 +76,12 @@ class SourceUpdateAdapterTests(unittest.TestCase):
         repo = MagicMock()
         comfyui_dir = root / "ComfyUI"
         comfyui_dir.mkdir()
-        old = SimpleNamespace(id=SimpleNamespace(hex="1" * 40))
-        target = SimpleNamespace(id=SimpleNamespace(hex="2" * 40))
+        old = MagicMock()
+        old.id = pygit2.Oid(hex="1" * 40)
+        target = MagicMock()
+        target.id = pygit2.Oid(hex="2" * 40)
         current = MagicMock()
-        current.id = head_id
+        current.id = pygit2.Oid(hex=head_id)
         patches = [
             patch("scripts.source_update_adapter._open_repository", return_value=(repo, comfyui_dir)),
             patch("scripts.source_update_adapter._resolve_commit", side_effect=lambda _repo, oid: old if oid == old.id.hex else target),
