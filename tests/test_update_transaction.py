@@ -596,5 +596,44 @@ class EnvironmentTransactionIntegrationTests(unittest.TestCase):
         )
 
 
+    def test_managed_baseline_flows_into_exact_rollback_plan(self):
+        from dataclasses import dataclass
+
+        @dataclass
+        class FakeDistribution:
+            name: str
+            version: str
+
+            @property
+            def metadata(self):
+                return {"Name": self.name}
+
+            def read_text(self, filename):
+                return None
+
+        original_hash = "a" * 64
+        target = make_wheel_bytes("comfy-aimdo", "0.6.3")
+        plan = build_transaction_plan_from_environment(
+            {"install": [report_entry("comfy-aimdo", "0.6.3", "aimdo.whl", target)]},
+            distributions=[FakeDistribution("comfy-aimdo", "0.6.2")],
+            managed_baseline={
+                "comfy-aimdo": {
+                    "version": "0.6.2",
+                    "filename": "comfy_aimdo-0.6.2-py3-none-any.whl",
+                    "url": "https://example.invalid/comfy_aimdo-0.6.2-py3-none-any.whl",
+                    "sha256": original_hash,
+                }
+            },
+        )
+
+        self.assertEqual(plan["rollback_requirements"], ["comfy-aimdo==0.6.2"])
+        self.assertEqual(plan["rollback_blockers"], [])
+        self.assertEqual(plan["install"][0]["previous_artifact_sha256"], original_hash)
+        self.assertEqual(
+            plan["installed_provenance"]["comfy-aimdo"]["source"],
+            "managed_baseline",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
