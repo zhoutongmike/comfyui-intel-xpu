@@ -423,6 +423,33 @@ class TransactionPlanTests(unittest.TestCase):
             self.assertEqual(load_transaction_journal(path)["phase"], "prepared")
             self.assertEqual(list(Path(temp).glob(".*.tmp")), [])
 
+    def test_journal_fsync_failure_preserves_previous_record_and_cleans_temp(self):
+        from unittest.mock import patch
+        import scripts.update_transaction as transaction_module
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            plan = {
+                "install": [],
+                "rollback_requirements": [],
+                "rollback_blockers": [],
+                "newly_introduced": [],
+            }
+            write_transaction_journal(path, plan)
+            original = path.read_bytes()
+
+            with patch.object(
+                transaction_module.os,
+                "fsync",
+                side_effect=OSError("simulated journal fsync failure"),
+            ):
+                with self.assertRaisesRegex(OSError, "simulated journal fsync failure"):
+                    transition_transaction_journal(path, "source_updating")
+
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(load_transaction_journal(path)["phase"], "prepared")
+            self.assertEqual(list(Path(temp).glob(".*.tmp")), [])
+
     def test_initial_journal_publication_is_complete_and_exclusive(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "transaction.json"
