@@ -121,7 +121,7 @@ class InstalledArtifactCollectorTests(unittest.TestCase):
         self.assertEqual(result["provenance"]["demo"]["status"], "unreadable_direct_url")
 
     def test_duplicate_canonical_names_are_rejected(self):
-        with self.assertRaisesRegex(RuntimeError, "duplicate"):
+        with self.assertRaisesRegex(RuntimeError, "(?i)duplicate"):
             collect_installed_artifacts([
                 FakeDistribution("demo-pkg", "1.0"),
                 FakeDistribution("demo_pkg", "1.1"),
@@ -189,7 +189,7 @@ class InstalledArtifactCollectorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "artifact-baseline.json"
             path.write_text(json.dumps(payload), encoding="utf-8")
-            with self.assertRaisesRegex(RuntimeError, "Duplicate"):
+            with self.assertRaisesRegex(RuntimeError, "(?i)duplicate"):
                 load_managed_artifact_baseline(path)
 
             payload["artifacts"] = [managed_record(digest="not-a-hash")]
