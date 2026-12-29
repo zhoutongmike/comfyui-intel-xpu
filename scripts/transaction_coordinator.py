@@ -120,12 +120,53 @@ def _recovery_state(journal: dict) -> tuple[bool, bool]:
     )
 
 
-def _finish_baseline_commit(journal_path: Path, journal: dict) -> str:
+def _resolve_expected_baseline_path(
+    baseline_commit: dict,
+    expected_baseline_path: Path | None,
+) -> Path:
+    """Bind a journal baseline target to the caller's independently trusted path."""
+    if expected_baseline_path is None:
+        raise RuntimeError(
+            "An expected_baseline_path is required for transactions with a baseline commit."
+        )
+    if not isinstance(baseline_commit, dict) or not isinstance(
+        baseline_commit.get("path"), str
+    ):
+        raise RuntimeError("Cannot recover baseline commit: journal has no valid path.")
+    recorded_path = Path(baseline_commit["path"])
+    expected_path = Path(expected_baseline_path)
+    if (
+        not recorded_path.is_absolute()
+        or ".." in recorded_path.parts
+        or not expected_path.is_absolute()
+        or ".." in expected_path.parts
+    ):
+        raise RuntimeError(
+            "Baseline paths must be absolute and cannot contain '..' path components."
+        )
+    try:
+        recorded_target = recorded_path.resolve(strict=False)
+        expected_target = expected_path.resolve(strict=False)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise RuntimeError("Cannot safely resolve the managed artifact baseline path.") from exc
+    if recorded_target != expected_target:
+        raise RuntimeError(
+            "Transaction journal baseline path does not match the expected baseline path; "
+            f"refusing to access either target: {recorded_path}"
+        )
+    return expected_target
+
+
+def _finish_baseline_commit(
+    journal_path: Path,
+    journal: dict,
+    expected_baseline_path: Path | None,
+) -> str:
     """Idempotently finish the baseline commit recorded in the journal."""
     commit = journal.get("baseline_commit")
     if not isinstance(commit, dict):
         raise RuntimeError("Cannot recover baseline commit: journal has no commit payload.")
-    baseline_path = Path(commit["path"])
+    baseline_path = _resolve_expected_baseline_path(commit, expected_baseline_path)
     current = read_managed_artifact_baseline_payload(baseline_path)
     current_digest = managed_baseline_digest(current) if current is not None else None
     old_digest = commit["old_sha256"]
@@ -147,14 +188,21 @@ def _recover_transaction_locked(
     journal_path: Path,
     rollback_dependencies: Operation,
     rollback_source: Operation,
+    expected_baseline_path: Path | None = None,
 ) -> str:
     """Resume rollback or finish a durable baseline commit while holding the lock."""
     journal = load_transaction_journal(journal_path)
     phase = journal["phase"]
+    if journal.get("baseline_commit") is not None:
+        _resolve_expected_baseline_path(
+            journal["baseline_commit"], expected_baseline_path
+        )
     if phase == "committing_baseline" or (
         phase == "rollback_failed" and journal.get("failed_phase") == "committing_baseline"
     ):
-        return _finish_baseline_commit(journal_path, journal)
+        return _finish_baseline_commit(
+            journal_path, journal, expected_baseline_path
+        )
     if phase == "verified":
         return "verified"
     if phase == "rolled_back":
@@ -210,6 +258,8 @@ def recover_transaction(
     journal_path: Path,
     rollback_dependencies: Operation,
     rollback_source: Operation,
+    *,
+    expected_baseline_path: Path | None = None,
 ) -> str:
     """Acquire exclusive ownership, then resume interrupted transaction rollback."""
     with _transaction_lock(journal_path):
@@ -217,6 +267,7 @@ def recover_transaction(
             journal_path,
             rollback_dependencies=rollback_dependencies,
             rollback_source=rollback_source,
+            expected_baseline_path=expected_baseline_path,
         )
 
 
@@ -232,6 +283,7 @@ def run_transaction(
     rollback_artifacts: list[tuple[str, str, str]] | None = None,
     metadata: dict | None = None,
     baseline_commit: dict | None = None,
+    expected_baseline_path: Path | None = None,
 ) -> str:
     """Execute source + dependency update under an exclusive transaction lock."""
     with _transaction_lock(journal_path):
@@ -246,6 +298,7 @@ def run_transaction(
             rollback_artifacts=rollback_artifacts,
             metadata=metadata,
             baseline_commit=baseline_commit,
+            expected_baseline_path=expected_baseline_path,
         )
 
 
@@ -261,8 +314,11 @@ def _run_transaction_locked(
     rollback_artifacts: list[tuple[str, str, str]] | None = None,
     metadata: dict | None = None,
     baseline_commit: dict | None = None,
+    expected_baseline_path: Path | None = None,
 ) -> str:
     """Execute source + dependency update while the caller holds the lock."""
+    if baseline_commit is not None:
+        _resolve_expected_baseline_path(baseline_commit, expected_baseline_path)
     write_transaction_journal(
         journal_path,
         plan,
@@ -284,7 +340,11 @@ def _run_transaction_locked(
         verify()
         if baseline_commit is not None:
             transition_transaction_journal(journal_path, "committing_baseline")
-            _finish_baseline_commit(journal_path, load_transaction_journal(journal_path))
+            _finish_baseline_commit(
+                journal_path,
+                load_transaction_journal(journal_path),
+                expected_baseline_path,
+            )
         else:
             transition_transaction_journal(journal_path, "verified")
         return "verified"
@@ -303,6 +363,7 @@ def _run_transaction_locked(
                 journal_path,
                 rollback_dependencies=rollback_dependencies,
                 rollback_source=rollback_source,
+                expected_baseline_path=expected_baseline_path,
             )
         except Exception as rollback_error:
             raise RuntimeError(

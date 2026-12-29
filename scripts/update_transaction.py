@@ -498,6 +498,22 @@ def _validate_journal_version(value: object, field: str) -> str:
     return value
 
 
+def _validate_journal_baseline_path(value: object) -> Path:
+    """Reject relative or traversing baseline paths stored in a transaction journal."""
+    if not isinstance(value, str) or not value or "\\0" in value:
+        raise RuntimeError("Transaction journal has an invalid baseline path.")
+    path = Path(value)
+    if not path.is_absolute() or ".." in path.parts:
+        raise RuntimeError(
+            "Transaction journal baseline path must be absolute and cannot contain '..'."
+        )
+    try:
+        path.resolve(strict=False)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise RuntimeError("Transaction journal has an invalid baseline path.") from exc
+    return path
+
+
 def _validate_journal_install_entries(payload: dict) -> dict[str, dict]:
     entries = payload.get("install")
     if not isinstance(entries, list):
@@ -716,9 +732,7 @@ def _validate_transaction_journal_payload(payload: object) -> dict:
         required = {"path", "old_payload", "old_sha256", "new_payload", "new_sha256"}
         if set(baseline_commit) != required:
             raise RuntimeError("Transaction journal baseline_commit is incomplete.")
-        baseline_path = baseline_commit["path"]
-        if not isinstance(baseline_path, str) or not baseline_path:
-            raise RuntimeError("Transaction journal has an invalid baseline path.")
+        baseline_path = _validate_journal_baseline_path(baseline_commit["path"])
         old_payload = baseline_commit["old_payload"]
         old_digest = baseline_commit["old_sha256"]
         new_payload = baseline_commit["new_payload"]

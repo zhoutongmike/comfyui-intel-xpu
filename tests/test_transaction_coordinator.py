@@ -490,6 +490,7 @@ class CoordinatorTests(unittest.TestCase):
                 rollback_dependencies=lambda: None,
                 rollback_source=lambda: None,
                 baseline_commit=commit,
+                expected_baseline_path=baseline_path,
             )
             self.assertEqual(result, "verified")
             self.assertEqual(load_transaction_journal(journal_path)["phase"], "verified")
@@ -529,6 +530,7 @@ class CoordinatorTests(unittest.TestCase):
                     rollback_dependencies=lambda: rollback_calls.append("dependencies"),
                     rollback_source=lambda: rollback_calls.append("source"),
                     baseline_commit=commit,
+                expected_baseline_path=baseline_path,
                 )
 
             self.assertEqual(result, "verified")
@@ -571,11 +573,11 @@ class CoordinatorTests(unittest.TestCase):
                 side_effect=fail_first_verified_write,
             ):
                 with self.assertRaisesRegex(OSError, "simulated final journal write failure"):
-                    recover_transaction(journal_path, lambda: None, lambda: None)
+                    recover_transaction(journal_path, lambda: None, lambda: None, expected_baseline_path=baseline_path)
 
             self.assertEqual(load_transaction_journal(journal_path)["phase"], "committing_baseline")
             self.assertEqual(
-                recover_transaction(journal_path, lambda: None, lambda: None),
+                recover_transaction(journal_path, lambda: None, lambda: None, expected_baseline_path=baseline_path),
                 "verified",
             )
             self.assertEqual(load_transaction_journal(journal_path)["phase"], "verified")
@@ -597,7 +599,7 @@ class CoordinatorTests(unittest.TestCase):
             ):
                 transition_transaction_journal(journal_path, phase)
             self.assertEqual(
-                recover_transaction(journal_path, lambda: None, lambda: None),
+                recover_transaction(journal_path, lambda: None, lambda: None, expected_baseline_path=baseline_path),
                 "verified",
             )
             self.assertEqual(
@@ -619,7 +621,7 @@ class CoordinatorTests(unittest.TestCase):
                 transition_transaction_journal(journal_path, phase)
             write_managed_artifact_baseline(baseline_path, commit["new_payload"])
             self.assertEqual(
-                recover_transaction(journal_path, lambda: None, lambda: None),
+                recover_transaction(journal_path, lambda: None, lambda: None, expected_baseline_path=baseline_path),
                 "verified",
             )
 
@@ -647,7 +649,7 @@ class CoordinatorTests(unittest.TestCase):
             )
             write_managed_artifact_baseline(baseline_path, conflicting)
             with self.assertRaisesRegex(RuntimeError, "conflicts with both"):
-                recover_transaction(journal_path, lambda: None, lambda: None)
+                recover_transaction(journal_path, lambda: None, lambda: None, expected_baseline_path=baseline_path)
             self.assertEqual(load_transaction_journal(journal_path)["phase"], "committing_baseline")
 
 
@@ -680,7 +682,7 @@ class CoordinatorTests(unittest.TestCase):
 
             baseline_path.unlink()
             with self.assertRaisesRegex(RuntimeError, "conflicts with both"):
-                recover_transaction(journal_path, lambda: None, lambda: None)
+                recover_transaction(journal_path, lambda: None, lambda: None, expected_baseline_path=baseline_path)
 
             self.assertFalse(baseline_path.exists())
             self.assertEqual(
@@ -717,13 +719,117 @@ class CoordinatorTests(unittest.TestCase):
             corrupted_bytes = b'{"schema_version": 1, invalid json'
             baseline_path.write_bytes(corrupted_bytes)
             with self.assertRaisesRegex(RuntimeError, "Cannot read managed artifact baseline"):
-                recover_transaction(journal_path, lambda: None, lambda: None)
+                recover_transaction(journal_path, lambda: None, lambda: None, expected_baseline_path=baseline_path)
 
             self.assertEqual(baseline_path.read_bytes(), corrupted_bytes)
             self.assertEqual(
                 load_transaction_journal(journal_path)["phase"],
                 "committing_baseline",
             )
+
+
+    def test_run_requires_expected_baseline_path_before_starting_update(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            journal_path = root / "transaction.json"
+            baseline_path = root / "managed-artifacts.json"
+            commit = self._baseline_commit(journal_path, baseline_path)
+            with self.assertRaisesRegex(RuntimeError, "expected_baseline_path is required"):
+                run_transaction(
+                    journal_path,
+                    make_plan(),
+                    source_update=lambda: self.fail("source update must not run"),
+                    dependency_install=lambda: None,
+                    verify=lambda: None,
+                    rollback_dependencies=lambda: None,
+                    rollback_source=lambda: None,
+                    baseline_commit=commit,
+                )
+            self.assertFalse(journal_path.exists())
+            self.assertFalse(baseline_path.exists())
+
+    def test_recovery_rejects_journal_path_mismatch_without_touching_either_file(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            journal_path = root / "transaction.json"
+            expected_path = root / "managed-artifacts.json"
+            unexpected_path = root / "other-baseline.json"
+            commit = self._baseline_commit(journal_path, unexpected_path)
+            original = build_managed_artifact_baseline(
+                [{
+                    "name": "old-demo",
+                    "version": "0.9",
+                    "filename": "old-demo-0.9.whl",
+                    "url": "https://example.invalid/old-demo-0.9.whl",
+                    "sha256": "c" * 64,
+                }],
+                bundle_version="0.0.9",
+            )
+            write_managed_artifact_baseline(expected_path, original)
+            expected_bytes = expected_path.read_bytes()
+            write_transaction_journal(journal_path, make_plan(), baseline_commit=commit)
+            for phase in (
+                "source_updating", "source_updated", "dependencies_installing",
+                "dependencies_installed", "verifying", "committing_baseline",
+            ):
+                transition_transaction_journal(journal_path, phase)
+
+            with self.assertRaisesRegex(RuntimeError, "does not match the expected baseline path"):
+                recover_transaction(
+                    journal_path, lambda: None, lambda: None,
+                    expected_baseline_path=expected_path,
+                )
+
+            self.assertEqual(expected_path.read_bytes(), expected_bytes)
+            self.assertFalse(unexpected_path.exists())
+            self.assertEqual(load_transaction_journal(journal_path)["phase"], "committing_baseline")
+
+    def test_recovery_rejects_symlink_resolving_outside_expected_path(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            journal_path = root / "transaction.json"
+            expected_path = root / "managed-artifacts.json"
+            external_target = root / "external.json"
+            symlink_path = root / "baseline-link.json"
+            external_target.write_text("do not modify", encoding="utf-8")
+            try:
+                symlink_path.symlink_to(external_target)
+            except (OSError, NotImplementedError):
+                self.skipTest("Symlinks are unavailable in this test environment")
+            commit = self._baseline_commit(journal_path, symlink_path)
+            write_transaction_journal(journal_path, make_plan(), baseline_commit=commit)
+            for phase in (
+                "source_updating", "source_updated", "dependencies_installing",
+                "dependencies_installed", "verifying", "committing_baseline",
+            ):
+                transition_transaction_journal(journal_path, phase)
+
+            with self.assertRaisesRegex(RuntimeError, "does not match the expected baseline path"):
+                recover_transaction(
+                    journal_path, lambda: None, lambda: None,
+                    expected_baseline_path=expected_path,
+                )
+
+            self.assertEqual(external_target.read_text(encoding="utf-8"), "do not modify")
+            self.assertEqual(load_transaction_journal(journal_path)["phase"], "committing_baseline")
+
+    def test_journal_rejects_relative_and_traversing_baseline_paths(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            journal_path = root / "transaction.json"
+            candidate_path = root / "managed-artifacts.json"
+            for index, unsafe_path in enumerate(
+                ("relative/baseline.json", str(root / ".." / "escape.json"))
+            ):
+                commit = self._baseline_commit(journal_path, candidate_path)
+                commit["path"] = unsafe_path
+                with self.subTest(path=unsafe_path):
+                    with self.assertRaisesRegex(RuntimeError, "baseline path must be absolute"):
+                        write_transaction_journal(
+                            root / f"journal-{index}.json",
+                            make_plan(),
+                            baseline_commit=commit,
+                        )
 
 
 if __name__ == "__main__":
