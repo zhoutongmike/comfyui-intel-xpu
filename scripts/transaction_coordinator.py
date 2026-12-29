@@ -15,6 +15,11 @@ from scripts.update_transaction import (
     transition_transaction_journal,
     write_transaction_journal,
 )
+from scripts.managed_baseline import (
+    managed_baseline_digest,
+    read_managed_artifact_baseline_payload,
+    write_managed_artifact_baseline,
+)
 
 
 Operation = Callable[[], object]
@@ -115,14 +120,41 @@ def _recovery_state(journal: dict) -> tuple[bool, bool]:
     )
 
 
+def _finish_baseline_commit(journal_path: Path, journal: dict) -> str:
+    """Idempotently finish the baseline commit recorded in the journal."""
+    commit = journal.get("baseline_commit")
+    if not isinstance(commit, dict):
+        raise RuntimeError("Cannot recover baseline commit: journal has no commit payload.")
+    baseline_path = Path(commit["path"])
+    current = read_managed_artifact_baseline_payload(baseline_path)
+    current_digest = managed_baseline_digest(current) if current is not None else None
+    old_digest = commit["old_sha256"]
+    new_digest = commit["new_sha256"]
+    if current_digest == new_digest:
+        pass
+    elif current_digest == old_digest:
+        write_managed_artifact_baseline(baseline_path, commit["new_payload"])
+    else:
+        raise RuntimeError(
+            "Managed artifact baseline conflicts with both the previous and candidate "
+            f"transaction states; refusing to overwrite it: {baseline_path}"
+        )
+    transition_transaction_journal(journal_path, "verified")
+    return "verified"
+
+
 def _recover_transaction_locked(
     journal_path: Path,
     rollback_dependencies: Operation,
     rollback_source: Operation,
 ) -> str:
-    """Resume rollback while the caller holds the transaction lock."""
+    """Resume rollback or finish a durable baseline commit while holding the lock."""
     journal = load_transaction_journal(journal_path)
     phase = journal["phase"]
+    if phase == "committing_baseline" or (
+        phase == "rollback_failed" and journal.get("failed_phase") == "committing_baseline"
+    ):
+        return _finish_baseline_commit(journal_path, journal)
     if phase == "verified":
         return "verified"
     if phase == "rolled_back":
@@ -199,6 +231,7 @@ def run_transaction(
     rollback_source: Operation,
     rollback_artifacts: list[tuple[str, str, str]] | None = None,
     metadata: dict | None = None,
+    baseline_commit: dict | None = None,
 ) -> str:
     """Execute source + dependency update under an exclusive transaction lock."""
     with _transaction_lock(journal_path):
@@ -212,6 +245,7 @@ def run_transaction(
             rollback_source=rollback_source,
             rollback_artifacts=rollback_artifacts,
             metadata=metadata,
+            baseline_commit=baseline_commit,
         )
 
 
@@ -226,6 +260,7 @@ def _run_transaction_locked(
     rollback_source: Operation,
     rollback_artifacts: list[tuple[str, str, str]] | None = None,
     metadata: dict | None = None,
+    baseline_commit: dict | None = None,
 ) -> str:
     """Execute source + dependency update while the caller holds the lock."""
     write_transaction_journal(
@@ -234,6 +269,7 @@ def _run_transaction_locked(
         phase="prepared",
         rollback_artifacts=rollback_artifacts,
         metadata=metadata,
+        baseline_commit=baseline_commit,
     )
     try:
         transition_transaction_journal(journal_path, "source_updating")
@@ -246,7 +282,11 @@ def _run_transaction_locked(
 
         transition_transaction_journal(journal_path, "verifying")
         verify()
-        transition_transaction_journal(journal_path, "verified")
+        if baseline_commit is not None:
+            transition_transaction_journal(journal_path, "committing_baseline")
+            _finish_baseline_commit(journal_path, load_transaction_journal(journal_path))
+        else:
+            transition_transaction_journal(journal_path, "verified")
         return "verified"
     except Exception as exc:
         try:
