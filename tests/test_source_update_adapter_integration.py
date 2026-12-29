@@ -3,8 +3,12 @@ from __future__ import annotations
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import pygit2
+
+from scripts.transaction_coordinator import recover_transaction, run_transaction
+from scripts.update_transaction import load_transaction_journal
 
 from scripts.source_update_adapter import (
     SOURCE_METADATA_SCHEMA_VERSION,
@@ -200,6 +204,166 @@ class SourceUpdateAdapterIntegrationTests(unittest.TestCase):
             (user_data / "config.json").read_text(encoding="utf-8"),
             '{"user": "new data"}\n',
         )
+
+    def test_coordinator_recovers_real_git_after_interruption_before_source_updated(self):
+        journal_path = self.root / "transaction.json"
+        ops = self.operations()
+        events = []
+
+        def update_then_interrupt():
+            events.append("source-update")
+            ops.source_update()
+            # Simulate process termination after checkout, before the coordinator
+            # can durably advance the journal from source_updating.
+            raise SystemExit("simulated process interruption")
+
+        with self.assertRaisesRegex(SystemExit, "simulated process interruption"):
+            run_transaction(
+                journal_path,
+                {
+                    "install": [],
+                    "rollback_requirements": [],
+                    "rollback_blockers": [],
+                    "newly_introduced": [],
+                },
+                source_update=update_then_interrupt,
+                dependency_install=lambda: self.fail("dependencies must not install"),
+                verify=lambda: self.fail("verification must not run"),
+                rollback_dependencies=lambda: self.fail(
+                    "dependencies cannot have changed before source_updated"
+                ),
+                rollback_source=ops.rollback_source,
+                metadata={"source_update": self.metadata},
+            )
+
+        interrupted = load_transaction_journal(journal_path)
+        self.assertEqual(interrupted["phase"], "source_updating")
+        self.assertEqual(
+            interrupted["metadata"]["source_update"]["target_commit"],
+            str(self.target),
+        )
+        self.assert_revision_is_clean(self.repo[self.target])
+
+        # Simulate a fresh process: reconstruct callbacks only from the journal.
+        recovered_metadata = load_transaction_journal(journal_path)["metadata"]["source_update"]
+        recovered_ops = build_source_update_operations(
+            recovered_metadata, expected_portable_root=self.root
+        )
+        result = recover_transaction(
+            journal_path,
+            rollback_dependencies=lambda: self.fail(
+                "dependencies must remain untouched"
+            ),
+            rollback_source=recovered_ops.rollback_source,
+        )
+
+        self.assertEqual(result, "rolled_back")
+        self.assertEqual(load_transaction_journal(journal_path)["phase"], "rolled_back")
+        self.assert_revision_is_clean(self.repo[self.old])
+        self.assertEqual(events, ["source-update"])
+
+    def test_coordinator_dependency_failure_rolls_back_real_git_after_dependencies(self):
+        journal_path = self.root / "transaction.json"
+        ops = self.operations()
+        events = []
+
+        def install_then_fail():
+            events.append("dependency-install")
+            raise RuntimeError("simulated dependency installation failure")
+
+        def rollback_dependencies():
+            events.append("dependency-rollback")
+
+        def rollback_source():
+            events.append("source-rollback")
+            ops.rollback_source()
+
+        with self.assertRaisesRegex(RuntimeError, "was rolled back"):
+            run_transaction(
+                journal_path,
+                {
+                    "install": [],
+                    "rollback_requirements": [],
+                    "rollback_blockers": [],
+                    "newly_introduced": [],
+                },
+                source_update=ops.source_update,
+                dependency_install=install_then_fail,
+                verify=lambda: self.fail("verification must not run"),
+                rollback_dependencies=rollback_dependencies,
+                rollback_source=rollback_source,
+                metadata={"source_update": self.metadata},
+            )
+
+        self.assertEqual(
+            events,
+            ["dependency-install", "dependency-rollback", "source-rollback"],
+        )
+        journal = load_transaction_journal(journal_path)
+        self.assertEqual(journal["phase"], "rolled_back")
+        self.assertEqual(journal["failed_phase"], "dependencies_installing")
+        self.assert_revision_is_clean(self.repo[self.old])
+
+    def test_coordinator_retry_is_safe_if_process_stops_after_real_git_rollback(self):
+        journal_path = self.root / "transaction.json"
+        ops = self.operations()
+
+        def install_then_fail():
+            raise RuntimeError("simulated dependency installation failure")
+
+        from scripts import transaction_coordinator as coordinator
+
+        original_transition = coordinator.transition_transaction_journal
+        interrupt_after_rollback = True
+
+        def interrupt_before_rolled_back(path, phase, updates=None):
+            nonlocal interrupt_after_rollback
+            if phase == "rolled_back" and interrupt_after_rollback:
+                interrupt_after_rollback = False
+                raise SystemExit("simulated stop after source rollback")
+            return original_transition(path, phase, updates)
+
+        with patch(
+            "scripts.transaction_coordinator.transition_transaction_journal",
+            side_effect=interrupt_before_rolled_back,
+        ):
+            with self.assertRaisesRegex(SystemExit, "simulated stop after source rollback"):
+                run_transaction(
+                    journal_path,
+                    {
+                        "install": [],
+                        "rollback_requirements": [],
+                        "rollback_blockers": [],
+                        "newly_introduced": [],
+                    },
+                    source_update=ops.source_update,
+                    dependency_install=install_then_fail,
+                    verify=lambda: self.fail("verification must not run"),
+                    rollback_dependencies=lambda: None,
+                    rollback_source=ops.rollback_source,
+                    metadata={"source_update": self.metadata},
+                )
+
+        interrupted = load_transaction_journal(journal_path)
+        self.assertEqual(interrupted["phase"], "rolling_back_source")
+        self.assert_revision_is_clean(self.repo[self.old])
+
+        # The journal still requests source rollback. The adapter must tolerate
+        # replay even though the real Git worktree is already at the old commit.
+        recovered_ops = build_source_update_operations(
+            interrupted["metadata"]["source_update"],
+            expected_portable_root=self.root,
+        )
+        result = recover_transaction(
+            journal_path,
+            rollback_dependencies=lambda: self.fail(
+                "completed dependency rollback must not repeat"
+            ),
+            rollback_source=recovered_ops.rollback_source,
+        )
+        self.assertEqual(result, "rolled_back")
+        self.assertEqual(load_transaction_journal(journal_path)["phase"], "rolled_back")
+        self.assert_revision_is_clean(self.repo[self.old])
 
     def test_source_update_and_rollback_refuse_unexpected_head(self):
         unexpected = self.repo.create_commit(
