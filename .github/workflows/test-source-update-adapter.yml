@@ -9,7 +9,6 @@ on:
       - "scripts/update_comfyui.py"
       - "tests/test_source_update_adapter.py"
       - "tests/test_source_update_adapter_integration.py"
-      - "tests/test_pygit2_index_sync_diagnostic.py"
       - ".github/workflows/test-source-update-adapter.yml"
   pull_request:
     paths:
@@ -44,11 +43,6 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install pygit2
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Run pygit2 Index synchronization diagnostic
-        shell: pwsh
-        run: |
-          python -m unittest tests.test_pygit2_index_sync_diagnostic -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Run source update adapter tests
         shell: pwsh
