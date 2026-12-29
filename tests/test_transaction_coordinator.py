@@ -465,6 +465,40 @@ raise AssertionError("expected abrupt process exit")
             )
             self.assertTrue(temporary_files[0].exists())
 
+    def test_recovers_when_directory_fsync_fails_after_initial_journal_link(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+
+            # The initial hard link is already published and the temporary
+            # name removed before the parent-directory fsync is attempted.
+            with patch(
+                "scripts.update_transaction._fsync_parent_directory",
+                side_effect=OSError("simulated initial directory fsync failure"),
+            ):
+                with self.assertRaisesRegex(
+                    OSError, "simulated initial directory fsync failure"
+                ):
+                    write_transaction_journal(path, make_plan())
+
+            self.assertTrue(path.exists())
+            self.assertEqual(load_transaction_journal(path)["phase"], "prepared")
+            self.assertEqual(
+                list(path.parent.glob(f".{path.name}.*.tmp")), []
+            )
+
+            calls = []
+            result = recover_transaction(
+                path,
+                rollback_dependencies=lambda: calls.append("dependencies"),
+                rollback_source=lambda: calls.append("source"),
+            )
+
+            # The visible initial record is complete and recoverable even
+            # though the directory durability operation reported an error.
+            self.assertEqual(result, "rolled_back")
+            self.assertEqual(calls, [])
+            self.assertEqual(load_transaction_journal(path)["phase"], "rolled_back")
+
     def test_initial_journal_link_failure_does_not_publish_partial_record(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "transaction.json"
