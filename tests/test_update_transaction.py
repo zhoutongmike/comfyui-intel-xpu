@@ -554,6 +554,54 @@ class TransactionPlanTests(unittest.TestCase):
             self.assertTrue(cleanup_attempts[0].exists())
             cleanup_attempts[0].unlink()
 
+    def test_journal_json_serialization_failure_closes_descriptor_and_cleans_temp(self):
+        import os
+        from unittest.mock import patch
+        import scripts.update_transaction as transaction_module
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            plan = {
+                "install": [],
+                "rollback_requirements": [],
+                "rollback_blockers": [],
+                "newly_introduced": [],
+            }
+            write_transaction_journal(path, plan)
+            original = path.read_bytes()
+            real_mkstemp = tempfile.mkstemp
+            created_descriptors = []
+
+            def recording_mkstemp(*args, **kwargs):
+                descriptor, temporary_name = real_mkstemp(*args, **kwargs)
+                created_descriptors.append(descriptor)
+                return descriptor, temporary_name
+
+            with patch(
+                "tempfile.mkstemp", side_effect=recording_mkstemp
+            ), patch.object(
+                transaction_module.json,
+                "dumps",
+                side_effect=TypeError("simulated journal JSON serialization failure"),
+            ):
+                with self.assertRaisesRegex(
+                    TypeError, "simulated journal JSON serialization failure"
+                ):
+                    transition_transaction_journal(path, "source_updating")
+
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(load_transaction_journal(path)["phase"], "prepared")
+            self.assertEqual(list(Path(temp).glob(".*.tmp")), [])
+            self.assertEqual(len(created_descriptors), 1)
+            descriptor = created_descriptors[0]
+            try:
+                os.fstat(descriptor)
+            except OSError:
+                pass
+            else:
+                os.close(descriptor)
+                self.fail("journal descriptor remained open after JSON serialization failure")
+
     def test_journal_stream_close_failure_preserves_previous_record_and_cleans_temp(self):
         from unittest.mock import patch
         import scripts.update_transaction as transaction_module
