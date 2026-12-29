@@ -358,7 +358,19 @@ def _write_journal_payload(
     )
     temporary = Path(temporary_name)
     try:
-        with os.fdopen(descriptor, "wb") as stream:
+        try:
+            stream = os.fdopen(descriptor, "wb")
+        except BaseException:
+            # fdopen() may fail before ownership of the descriptor is
+            # transferred. Close it here; if fdopen() already closed it,
+            # ignore the resulting EBADF and preserve the original error.
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
+            raise
+
+        with stream:
             stream.write(encoded)
             stream.flush()
             os.fsync(stream.fileno())
