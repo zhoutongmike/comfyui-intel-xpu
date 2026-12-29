@@ -675,6 +675,111 @@ raise AssertionError("expected abrupt process exit")
             self.assertEqual(load_transaction_journal(journal_path)["phase"], "rolled_back")
 
 
+    def test_recovers_idempotently_after_process_exits_during_source_rollback(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            journal_path = root / "transaction.json"
+            effect_marker = root / "source-rollback-applied"
+            effect_count = root / "source-rollback-effect-count"
+            child_code = """
+import os
+import sys
+from pathlib import Path
+import scripts.transaction_coordinator as coordinator
+from scripts.update_transaction import write_transaction_journal, transition_transaction_journal
+
+root = Path(sys.argv[1])
+journal_path = root / "transaction.json"
+effect_marker = root / "source-rollback-applied"
+effect_count = root / "source-rollback-effect-count"
+
+write_transaction_journal(
+    journal_path,
+    {
+        "install": [],
+        "rollback_requirements": [],
+        "rollback_blockers": [],
+        "newly_introduced": [],
+    },
+)
+for phase in (
+    "source_updating",
+    "source_updated",
+    "dependencies_installing",
+):
+    transition_transaction_journal(journal_path, phase)
+transition_transaction_journal(
+    journal_path,
+    "rollback_failed",
+    {
+        "failed_phase": "dependencies_installing",
+        "rollback_failed_phase": "dependencies_rolled_back",
+    },
+)
+
+def rollback_source():
+    if not effect_marker.exists():
+        effect_marker.write_text("restored", encoding="utf-8")
+        effect_count.write_text("1", encoding="ascii")
+
+original_transition = coordinator.transition_transaction_journal
+def exit_before_terminal_phase(path, phase, updates=None):
+    if phase == "rolled_back":
+        # Source restoration has happened, but the terminal journal phase
+        # has not been durably recorded yet.
+        os._exit(75)
+    return original_transition(path, phase, updates)
+
+coordinator.transition_transaction_journal = exit_before_terminal_phase
+coordinator.recover_transaction(
+    journal_path,
+    lambda: (_ for _ in ()).throw(AssertionError("dependencies already rolled back")),
+    rollback_source,
+)
+raise AssertionError("expected abrupt process exit")
+"""
+            child = subprocess.run(
+                [sys.executable, "-c", child_code, str(root)],
+                cwd=Path(__file__).resolve().parents[1],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+
+            self.assertEqual(
+                child.returncode,
+                75,
+                msg=f"child stdout: {child.stdout}\\nchild stderr: {child.stderr}",
+            )
+            self.assertEqual(
+                load_transaction_journal(journal_path)["phase"],
+                "rolling_back_source",
+            )
+            self.assertTrue(effect_marker.exists())
+            self.assertEqual(effect_count.read_text(encoding="ascii"), "1")
+
+            dependency_calls = []
+            source_calls = []
+
+            def rollback_source_idempotently():
+                source_calls.append("source")
+                if not effect_marker.exists():
+                    effect_marker.write_text("restored", encoding="utf-8")
+                    effect_count.write_text("2", encoding="ascii")
+
+            result = recover_transaction(
+                journal_path,
+                lambda: dependency_calls.append("dependencies"),
+                rollback_source_idempotently,
+            )
+
+            self.assertEqual(result, "rolled_back")
+            self.assertEqual(dependency_calls, [])
+            self.assertEqual(source_calls, ["source"])
+            self.assertEqual(effect_count.read_text(encoding="ascii"), "1")
+            self.assertEqual(load_transaction_journal(journal_path)["phase"], "rolled_back")
+
+
     def test_transaction_lock_rejects_a_second_process(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "transaction.json"
