@@ -499,6 +499,50 @@ raise AssertionError("expected abrupt process exit")
             self.assertEqual(calls, [])
             self.assertEqual(load_transaction_journal(path)["phase"], "rolled_back")
 
+    def test_initial_journal_link_race_does_not_overwrite_competing_journal(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            path = root / "transaction.json"
+            competing_path = root / "competing.json"
+            write_transaction_journal(
+                competing_path,
+                make_plan(),
+                metadata={"writer": "competing-process"},
+            )
+            competing_bytes = competing_path.read_bytes()
+            competing_path.unlink()
+            original_link = os.link
+
+            def publish_competing_record_then_link(source, destination):
+                # Simulate another process winning the create-only race after
+                # this writer has staged its candidate but before publication.
+                competing_temporary = root / "competing-record.tmp"
+                competing_temporary.write_bytes(competing_bytes)
+                original_link(competing_temporary, destination)
+                with self.assertRaises(FileExistsError):
+                    original_link(source, destination)
+                competing_temporary.unlink()
+
+            with patch(
+                "scripts.update_transaction.os.link",
+                side_effect=publish_competing_record_then_link,
+            ):
+                with self.assertRaisesRegex(
+                    RuntimeError, "Transaction journal already exists"
+                ):
+                    write_transaction_journal(path, make_plan())
+
+            # The winning writer's complete journal must remain byte-for-byte
+            # intact; the losing writer must remove its staged candidate.
+            self.assertEqual(path.read_bytes(), competing_bytes)
+            self.assertEqual(
+                load_transaction_journal(path)["metadata"]["writer"],
+                "competing-process",
+            )
+            self.assertEqual(
+                list(root.glob(f".{path.name}.*.tmp")), []
+            )
+
     def test_initial_journal_link_failure_does_not_publish_partial_record(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "transaction.json"
