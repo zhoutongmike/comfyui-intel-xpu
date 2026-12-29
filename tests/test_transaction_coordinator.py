@@ -519,9 +519,12 @@ raise AssertionError("expected abrupt process exit")
                 competing_temporary = root / "competing-record.tmp"
                 competing_temporary.write_bytes(competing_bytes)
                 original_link(competing_temporary, destination)
-                with self.assertRaises(FileExistsError):
+                try:
+                    # Let FileExistsError propagate through the patched
+                    # os.link() call into write_transaction_journal().
                     original_link(source, destination)
-                competing_temporary.unlink()
+                finally:
+                    competing_temporary.unlink()
 
             with patch(
                 "scripts.update_transaction.os.link",
