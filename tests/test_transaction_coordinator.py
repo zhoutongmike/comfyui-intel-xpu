@@ -103,6 +103,130 @@ class CoordinatorTests(unittest.TestCase):
             self.assertEqual(calls, ["source", "rollback-source"])
             self.assertEqual(load_transaction_journal(path)["phase"], "rolled_back")
 
+    def test_source_update_side_effect_is_rolled_back_if_phase_write_is_interrupted(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            state = {"source_updated": False}
+            calls = []
+            original_transition = transition_transaction_journal
+            interrupt_once = True
+
+            def interrupt_before_source_updated(journal_path, phase, updates=None):
+                nonlocal interrupt_once
+                if phase == "source_updated" and interrupt_once:
+                    interrupt_once = False
+                    raise KeyboardInterrupt("simulated process interruption")
+                return original_transition(journal_path, phase, updates)
+
+            def source_update():
+                calls.append("source-update")
+                state["source_updated"] = True
+
+            def rollback_source():
+                calls.append("rollback-source")
+                state["source_updated"] = False
+
+            with patch(
+                "scripts.transaction_coordinator.transition_transaction_journal",
+                side_effect=interrupt_before_source_updated,
+            ):
+                with self.assertRaisesRegex(KeyboardInterrupt, "simulated process interruption"):
+                    run_transaction(
+                        path,
+                        make_plan(),
+                        source_update=source_update,
+                        dependency_install=lambda: self.fail("dependencies must not run"),
+                        verify=lambda: self.fail("verification must not run"),
+                        rollback_dependencies=lambda: self.fail("dependencies must not roll back"),
+                        rollback_source=rollback_source,
+                    )
+
+            self.assertTrue(state["source_updated"])
+            self.assertEqual(load_transaction_journal(path)["phase"], "source_updating")
+
+            result = recover_transaction(
+                path,
+                rollback_dependencies=lambda: self.fail("dependencies must not roll back"),
+                rollback_source=rollback_source,
+            )
+
+            self.assertEqual(result, "rolled_back")
+            self.assertEqual(calls, ["source-update", "rollback-source"])
+            self.assertFalse(state["source_updated"])
+            self.assertEqual(load_transaction_journal(path)["phase"], "rolled_back")
+
+    def test_dependency_install_side_effect_is_rolled_back_if_phase_write_is_interrupted(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            state = {"source_updated": False, "dependencies_installed": False}
+            calls = []
+            original_transition = transition_transaction_journal
+            interrupt_once = True
+
+            def interrupt_before_dependencies_installed(journal_path, phase, updates=None):
+                nonlocal interrupt_once
+                if phase == "dependencies_installed" and interrupt_once:
+                    interrupt_once = False
+                    raise KeyboardInterrupt("simulated process interruption")
+                return original_transition(journal_path, phase, updates)
+
+            def source_update():
+                calls.append("source-update")
+                state["source_updated"] = True
+
+            def dependency_install():
+                calls.append("dependency-install")
+                state["dependencies_installed"] = True
+
+            def rollback_dependencies():
+                calls.append("rollback-dependencies")
+                state["dependencies_installed"] = False
+
+            def rollback_source():
+                calls.append("rollback-source")
+                state["source_updated"] = False
+
+            with patch(
+                "scripts.transaction_coordinator.transition_transaction_journal",
+                side_effect=interrupt_before_dependencies_installed,
+            ):
+                with self.assertRaisesRegex(KeyboardInterrupt, "simulated process interruption"):
+                    run_transaction(
+                        path,
+                        make_plan(),
+                        source_update=source_update,
+                        dependency_install=dependency_install,
+                        verify=lambda: self.fail("verification must not run"),
+                        rollback_dependencies=rollback_dependencies,
+                        rollback_source=rollback_source,
+                    )
+
+            self.assertEqual(
+                load_transaction_journal(path)["phase"], "dependencies_installing"
+            )
+            self.assertTrue(state["source_updated"])
+            self.assertTrue(state["dependencies_installed"])
+
+            result = recover_transaction(
+                path,
+                rollback_dependencies=rollback_dependencies,
+                rollback_source=rollback_source,
+            )
+
+            self.assertEqual(result, "rolled_back")
+            self.assertEqual(
+                calls,
+                [
+                    "source-update",
+                    "dependency-install",
+                    "rollback-dependencies",
+                    "rollback-source",
+                ],
+            )
+            self.assertFalse(state["dependencies_installed"])
+            self.assertFalse(state["source_updated"])
+            self.assertEqual(load_transaction_journal(path)["phase"], "rolled_back")
+
     def test_interrupted_dependency_install_recovers_after_process_restart(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "transaction.json"
