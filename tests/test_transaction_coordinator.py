@@ -983,5 +983,94 @@ class CoordinatorTests(unittest.TestCase):
                         )
 
 
+    def test_dependency_rollback_error_is_preserved_if_journal_recording_fails(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            write_transaction_journal(path, make_plan())
+            for phase in (
+                "source_updating", "source_updated", "dependencies_installing",
+            ):
+                transition_transaction_journal(path, phase)
+
+            def fail_dependency_rollback():
+                raise RuntimeError("original dependency rollback failure")
+
+            with patch(
+                "scripts.transaction_coordinator._record_failure",
+                side_effect=OSError("journal write failed"),
+            ):
+                with self.assertRaises(RuntimeError) as caught:
+                    recover_transaction(
+                        path,
+                        fail_dependency_rollback,
+                        lambda: self.fail("source rollback must not run"),
+                    )
+
+            message = str(caught.exception)
+            self.assertIn("original dependency rollback failure", message)
+            self.assertIn("journal write failed", message)
+            self.assertIn("Do not retry automatically", message)
+            self.assertIsInstance(caught.exception.__cause__, RuntimeError)
+            self.assertEqual(
+                load_transaction_journal(path)["phase"],
+                "rolling_back_dependencies",
+            )
+
+    def test_recovery_failure_during_retry_keeps_rollback_phase_recoverable(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            write_transaction_journal(path, make_plan())
+            transition_transaction_journal(path, "source_updating")
+            transition_transaction_journal(path, "source_updated")
+            transition_transaction_journal(path, "dependencies_installing")
+
+            with self.assertRaisesRegex(RuntimeError, "first source rollback failure"):
+                recover_transaction(
+                    path,
+                    lambda: None,
+                    lambda: (_ for _ in ()).throw(
+                        RuntimeError("first source rollback failure")
+                    ),
+                )
+
+            first_failure = load_transaction_journal(path)
+            self.assertEqual(first_failure["phase"], "rollback_failed")
+            self.assertEqual(
+                first_failure["rollback_failed_phase"],
+                "rolling_back_source",
+            )
+
+            with self.assertRaisesRegex(RuntimeError, "second source rollback failure"):
+                recover_transaction(
+                    path,
+                    lambda: self.fail("completed dependency rollback must not repeat"),
+                    lambda: (_ for _ in ()).throw(
+                        RuntimeError("second source rollback failure")
+                    ),
+                )
+
+            second_failure = load_transaction_journal(path)
+            self.assertEqual(second_failure["phase"], "rollback_failed")
+            self.assertEqual(
+                second_failure["rollback_failed_phase"],
+                "rolling_back_source",
+            )
+            self.assertEqual(
+                second_failure["failed_phase"],
+                "dependencies_installing",
+            )
+
+            calls = []
+            self.assertEqual(
+                recover_transaction(
+                    path,
+                    lambda: self.fail("completed dependency rollback must not repeat"),
+                    lambda: calls.append("source"),
+                ),
+                "rolled_back",
+            )
+            self.assertEqual(calls, ["source"])
+
+
 if __name__ == "__main__":
     unittest.main()
