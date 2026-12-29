@@ -18,6 +18,12 @@ from scripts.update_transaction import (
     transition_transaction_journal,
     write_transaction_journal,
 )
+from scripts.managed_baseline import (
+    build_managed_artifact_baseline,
+    managed_baseline_digest,
+    read_managed_artifact_baseline_payload,
+    write_managed_artifact_baseline,
+)
 
 
 def make_plan():
@@ -337,6 +343,115 @@ class CoordinatorTests(unittest.TestCase):
                     rollback_source=lambda: None,
                 )
             self.assertEqual(path.read_bytes(), original)
+
+
+    def _baseline_commit(self, path, baseline_path):
+        candidate = build_managed_artifact_baseline(
+            [{
+                "name": "demo",
+                "version": "1.0",
+                "filename": "demo-1.0.whl",
+                "url": "https://example.invalid/demo-1.0.whl",
+                "sha256": "a" * 64,
+            }],
+            bundle_version="0.1.0",
+        )
+        return {
+            "path": str(baseline_path),
+            "old_payload": None,
+            "old_sha256": None,
+            "new_payload": candidate,
+            "new_sha256": managed_baseline_digest(candidate),
+        }
+
+    def test_successful_transaction_commits_managed_baseline(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            journal_path = root / "transaction.json"
+            baseline_path = root / "managed-artifacts.json"
+            commit = self._baseline_commit(journal_path, baseline_path)
+            result = run_transaction(
+                journal_path,
+                make_plan(),
+                source_update=lambda: None,
+                dependency_install=lambda: None,
+                verify=lambda: None,
+                rollback_dependencies=lambda: None,
+                rollback_source=lambda: None,
+                baseline_commit=commit,
+            )
+            self.assertEqual(result, "verified")
+            self.assertEqual(load_transaction_journal(journal_path)["phase"], "verified")
+            self.assertEqual(
+                read_managed_artifact_baseline_payload(baseline_path),
+                commit["new_payload"],
+            )
+
+    def test_recovery_replays_baseline_replace_after_commit_intent(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            journal_path = root / "transaction.json"
+            baseline_path = root / "managed-artifacts.json"
+            commit = self._baseline_commit(journal_path, baseline_path)
+            write_transaction_journal(journal_path, make_plan(), baseline_commit=commit)
+            for phase in (
+                "source_updating", "source_updated", "dependencies_installing",
+                "dependencies_installed", "verifying", "committing_baseline",
+            ):
+                transition_transaction_journal(journal_path, phase)
+            self.assertEqual(
+                recover_transaction(journal_path, lambda: None, lambda: None),
+                "verified",
+            )
+            self.assertEqual(
+                read_managed_artifact_baseline_payload(baseline_path),
+                commit["new_payload"],
+            )
+
+    def test_recovery_accepts_baseline_already_replaced_before_crash(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            journal_path = root / "transaction.json"
+            baseline_path = root / "managed-artifacts.json"
+            commit = self._baseline_commit(journal_path, baseline_path)
+            write_transaction_journal(journal_path, make_plan(), baseline_commit=commit)
+            for phase in (
+                "source_updating", "source_updated", "dependencies_installing",
+                "dependencies_installed", "verifying", "committing_baseline",
+            ):
+                transition_transaction_journal(journal_path, phase)
+            write_managed_artifact_baseline(baseline_path, commit["new_payload"])
+            self.assertEqual(
+                recover_transaction(journal_path, lambda: None, lambda: None),
+                "verified",
+            )
+
+    def test_recovery_refuses_unrecognized_baseline_state(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            journal_path = root / "transaction.json"
+            baseline_path = root / "managed-artifacts.json"
+            commit = self._baseline_commit(journal_path, baseline_path)
+            write_transaction_journal(journal_path, make_plan(), baseline_commit=commit)
+            for phase in (
+                "source_updating", "source_updated", "dependencies_installing",
+                "dependencies_installed", "verifying", "committing_baseline",
+            ):
+                transition_transaction_journal(journal_path, phase)
+            conflicting = build_managed_artifact_baseline(
+                [{
+                    "name": "other",
+                    "version": "1.0",
+                    "filename": "other-1.0.whl",
+                    "url": "https://example.invalid/other-1.0.whl",
+                    "sha256": "b" * 64,
+                }],
+                bundle_version="0.1.0",
+            )
+            write_managed_artifact_baseline(baseline_path, conflicting)
+            with self.assertRaisesRegex(RuntimeError, "conflicts with both"):
+                recover_transaction(journal_path, lambda: None, lambda: None)
+            self.assertEqual(load_transaction_journal(journal_path)["phase"], "committing_baseline")
 
 
 
