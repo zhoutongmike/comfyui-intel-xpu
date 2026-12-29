@@ -546,6 +546,49 @@ raise AssertionError("expected abrupt process exit")
                 list(root.glob(f".{path.name}.*.tmp")), []
             )
 
+    def test_initial_journal_temporary_unlink_failure_keeps_published_journal_recoverable(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            original_unlink = Path.unlink
+            failed = False
+
+            def fail_first_temporary_unlink(candidate, *args, **kwargs):
+                nonlocal failed
+                if (
+                    candidate.name.startswith(f".{path.name}.")
+                    and candidate.name.endswith(".tmp")
+                    and not failed
+                ):
+                    failed = True
+                    raise OSError("simulated initial temporary unlink failure")
+                return original_unlink(candidate, *args, **kwargs)
+
+            with patch(
+                "scripts.update_transaction.Path.unlink",
+                new=fail_first_temporary_unlink,
+            ):
+                with self.assertRaisesRegex(
+                    OSError, "simulated initial temporary unlink failure"
+                ):
+                    write_transaction_journal(path, make_plan())
+
+            # The hard link was already published. The finally cleanup retries
+            # the temporary unlink, so the complete journal survives alone.
+            self.assertTrue(failed)
+            self.assertTrue(path.exists())
+            self.assertEqual(load_transaction_journal(path)["phase"], "prepared")
+            self.assertEqual(list(path.parent.glob(f".{path.name}.*.tmp")), [])
+
+            calls = []
+            result = recover_transaction(
+                path,
+                rollback_dependencies=lambda: calls.append("dependencies"),
+                rollback_source=lambda: calls.append("source"),
+            )
+            self.assertEqual(result, "rolled_back")
+            self.assertEqual(calls, [])
+            self.assertEqual(load_transaction_journal(path)["phase"], "rolled_back")
+
     def test_initial_journal_link_failure_does_not_publish_partial_record(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "transaction.json"
