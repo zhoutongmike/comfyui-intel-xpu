@@ -522,6 +522,68 @@ class TransactionPlanTests(unittest.TestCase):
             self.assertTrue(cleanup_attempts[0].exists())
             cleanup_attempts[0].unlink()
 
+    def test_journal_flush_and_temporary_cleanup_failures_preserve_record(self):
+        from unittest.mock import patch
+        import scripts.update_transaction as transaction_module
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            plan = {
+                "install": [],
+                "rollback_requirements": [],
+                "rollback_blockers": [],
+                "newly_introduced": [],
+            }
+            write_transaction_journal(path, plan)
+            original = path.read_bytes()
+            real_fdopen = transaction_module.os.fdopen
+            real_unlink = Path.unlink
+            cleanup_attempts = []
+
+            class FailingFlushWriter:
+                def __init__(self, stream):
+                    self.stream = stream
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, exc_type, exc_value, traceback):
+                    self.stream.close()
+
+                def write(self, data):
+                    return self.stream.write(data)
+
+                def flush(self):
+                    raise OSError("simulated journal flush failure")
+
+                def fileno(self):
+                    return self.stream.fileno()
+
+            def failing_fdopen(descriptor, mode):
+                return FailingFlushWriter(real_fdopen(descriptor, mode))
+
+            def fail_temporary_cleanup(candidate, *args, **kwargs):
+                if candidate.name.startswith(f".{path.name}.") and candidate.suffix == ".tmp":
+                    cleanup_attempts.append(candidate)
+                    raise OSError("simulated temporary cleanup failure")
+                return real_unlink(candidate, *args, **kwargs)
+
+            with patch.object(
+                transaction_module.os, "fdopen", side_effect=failing_fdopen
+            ), patch.object(
+                Path, "unlink", new=fail_temporary_cleanup
+            ):
+                with self.assertRaisesRegex(
+                    OSError, "simulated temporary cleanup failure"
+                ):
+                    transition_transaction_journal(path, "source_updating")
+
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(load_transaction_journal(path)["phase"], "prepared")
+            self.assertEqual(len(cleanup_attempts), 1)
+            self.assertTrue(cleanup_attempts[0].exists())
+            cleanup_attempts[0].unlink()
+
     def test_journal_fsync_and_temporary_cleanup_failures_preserve_record(self):
         from unittest.mock import patch
         import scripts.update_transaction as transaction_module
