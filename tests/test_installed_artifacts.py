@@ -121,7 +121,7 @@ class InstalledArtifactCollectorTests(unittest.TestCase):
         self.assertEqual(result["provenance"]["demo"]["status"], "unreadable_direct_url")
 
     def test_duplicate_canonical_names_are_rejected(self):
-        with self.assertRaisesRegex(RuntimeError, "Duplicate"):
+        with self.assertRaisesRegex(RuntimeError, "duplicate"):
             collect_installed_artifacts([
                 FakeDistribution("demo-pkg", "1.0"),
                 FakeDistribution("demo_pkg", "1.1"),
