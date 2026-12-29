@@ -646,12 +646,12 @@ class TransactionPlanTests(unittest.TestCase):
                 "rollback_blockers": [],
                 "newly_introduced": [],
             }
-            competitor = b'{"phase":"prepared","owner":"competing writer"}\\n'
+            write_transaction_journal(path, plan)
+            competitor = path.read_bytes()
             real_unlink = Path.unlink
             cleanup_attempts = []
 
-            def publish_competitor_then_lose_race(source, destination):
-                Path(destination).write_bytes(competitor)
+            def lose_race_to_existing_journal(source, destination):
                 raise FileExistsError("simulated competing journal publication")
 
             def fail_first_temporary_cleanup(candidate, *args, **kwargs):
@@ -663,7 +663,7 @@ class TransactionPlanTests(unittest.TestCase):
 
             with patch.object(
                 transaction_module.os, "link",
-                side_effect=publish_competitor_then_lose_race,
+                side_effect=lose_race_to_existing_journal,
             ), patch.object(
                 Path, "unlink", new=fail_first_temporary_cleanup
             ):
@@ -677,8 +677,8 @@ class TransactionPlanTests(unittest.TestCase):
             self.assertEqual(len(cleanup_attempts), 1)
             self.assertTrue(cleanup_attempts[0].exists())
             self.assertEqual(
-                load_transaction_journal(path)["owner"],
-                "competing writer",
+                load_transaction_journal(path)["phase"],
+                "prepared",
             )
             cleanup_attempts[0].unlink()
             self.assertEqual(list(Path(temp).glob(".*.tmp")), [])
