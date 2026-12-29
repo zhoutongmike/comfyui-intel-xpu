@@ -129,15 +129,15 @@ class Pygit2IndexSyncDiagnosticTests(unittest.TestCase):
             )
 
             (repo_path / ".gitignore").write_text(
-                "/user_data/\\n", encoding="utf-8"
+                "/user_data/\n", encoding="utf-8"
             )
             (repo_path / "tracked.txt").write_text(
-                "old source\\n", encoding="utf-8"
+                "old source\n", encoding="utf-8"
             )
             user_data = repo_path / "user_data"
             user_data.mkdir()
             (user_data / "config.json").write_text(
-                '{"source": "old"}\\n', encoding="utf-8"
+                '{"source": "old"}\n', encoding="utf-8"
             )
 
             index_a = repo_a.index
@@ -155,7 +155,7 @@ class Pygit2IndexSyncDiagnosticTests(unittest.TestCase):
             )
 
             (repo_path / "tracked.txt").write_text(
-                "target source\\n", encoding="utf-8"
+                "target source\n", encoding="utf-8"
             )
             (user_data / "config.json").unlink()
             index_a.remove("user_data/config.json")
@@ -210,21 +210,29 @@ class Pygit2IndexSyncDiagnosticTests(unittest.TestCase):
                     tree_id = (
                         f"<write_tree failed: {type(exc).__name__}: {exc}>"
                     )
+                snapshot = {"tree": tree_id, "entries": entries}
                 print(
                     "PYGIT2_MULTI_HANDLE_DIAGNOSTIC "
                     f"version={pygit2.__version__} stage={stage} "
                     f"head={active_repo.head.target} "
                     f"expected_tree={target_commit.tree.id} "
-                    f"snapshot={{'tree': tree_id, 'entries': entries}}",
+                    f"snapshot={snapshot!r}",
                     flush=True,
                 )
+                return snapshot
 
-            report("repository_a_held_index", repo_a, index_a)
-            report("repository_a_current_index", repo_a)
-            report("repository_b_index", repo_b)
+            held_a = report("repository_a_held_index", repo_a, index_a)
+            current_a = report("repository_a_current_index", repo_a)
+            current_b = report("repository_b_index", repo_b)
 
             repo_c = pygit2.Repository(str(repo_path))
-            report("repository_c_reopened_index", repo_c)
+            reopened_c = report("repository_c_reopened_index", repo_c)
+
+            # B performed the checkout; B and a newly opened C must both
+            # observe the target tree. A's held/current views are diagnostic
+            # observations and are intentionally not assumed to be fresh.
+            self.assertEqual(current_b["tree"], str(target_commit.tree.id))
+            self.assertEqual(reopened_c["tree"], str(target_commit.tree.id))
 
 
 if __name__ == "__main__":
