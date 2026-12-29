@@ -554,6 +554,33 @@ class TransactionPlanTests(unittest.TestCase):
             self.assertTrue(cleanup_attempts[0].exists())
             cleanup_attempts[0].unlink()
 
+    def test_journal_temporary_creation_failure_preserves_previous_record(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            plan = {
+                "install": [],
+                "rollback_requirements": [],
+                "rollback_blockers": [],
+                "newly_introduced": [],
+            }
+            write_transaction_journal(path, plan)
+            original = path.read_bytes()
+
+            with patch(
+                "tempfile.mkstemp",
+                side_effect=OSError("simulated journal temporary creation failure"),
+            ):
+                with self.assertRaisesRegex(
+                    OSError, "simulated journal temporary creation failure"
+                ):
+                    transition_transaction_journal(path, "source_updating")
+
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(load_transaction_journal(path)["phase"], "prepared")
+            self.assertEqual(list(Path(temp).glob(".*.tmp")), [])
+
     def test_journal_write_and_temporary_cleanup_failures_preserve_record(self):
         from unittest.mock import patch
         import scripts.update_transaction as transaction_module
