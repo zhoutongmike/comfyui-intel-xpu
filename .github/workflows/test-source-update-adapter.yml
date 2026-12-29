@@ -8,6 +8,7 @@ on:
       - "scripts/source_update_adapter.py"
       - "scripts/update_comfyui.py"
       - "tests/test_source_update_adapter.py"
+      - "tests/test_source_update_adapter_integration.py"
       - ".github/workflows/test-source-update-adapter.yml"
   pull_request:
     paths:
@@ -45,5 +46,5 @@ jobs:
       - name: Run source update adapter tests
         shell: pwsh
         run: |
-          python -m unittest discover -s tests -p "test_source_update_adapter.py" -v
+          python -m unittest discover -s tests -p "test_source_update_adapter*.py" -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
