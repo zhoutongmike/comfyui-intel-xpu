@@ -652,5 +652,79 @@ class CoordinatorTests(unittest.TestCase):
 
 
 
+    def test_recovery_refuses_to_replace_baseline_missing_since_commit_was_prepared(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            journal_path = root / "transaction.json"
+            baseline_path = root / "managed-artifacts.json"
+            commit = self._baseline_commit(journal_path, baseline_path)
+            old_payload = build_managed_artifact_baseline(
+                [{
+                    "name": "demo",
+                    "version": "0.9",
+                    "filename": "demo-0.9.whl",
+                    "url": "https://example.invalid/demo-0.9.whl",
+                    "sha256": "c" * 64,
+                }],
+                bundle_version="0.0.9",
+            )
+            commit["old_payload"] = old_payload
+            commit["old_sha256"] = managed_baseline_digest(old_payload)
+            write_managed_artifact_baseline(baseline_path, old_payload)
+            write_transaction_journal(journal_path, make_plan(), baseline_commit=commit)
+            for phase in (
+                "source_updating", "source_updated", "dependencies_installing",
+                "dependencies_installed", "verifying", "committing_baseline",
+            ):
+                transition_transaction_journal(journal_path, phase)
+
+            baseline_path.unlink()
+            with self.assertRaisesRegex(RuntimeError, "conflicts with both"):
+                recover_transaction(journal_path, lambda: None, lambda: None)
+
+            self.assertFalse(baseline_path.exists())
+            self.assertEqual(
+                load_transaction_journal(journal_path)["phase"],
+                "committing_baseline",
+            )
+
+    def test_recovery_refuses_to_overwrite_corrupted_baseline(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            journal_path = root / "transaction.json"
+            baseline_path = root / "managed-artifacts.json"
+            commit = self._baseline_commit(journal_path, baseline_path)
+            old_payload = build_managed_artifact_baseline(
+                [{
+                    "name": "demo",
+                    "version": "0.9",
+                    "filename": "demo-0.9.whl",
+                    "url": "https://example.invalid/demo-0.9.whl",
+                    "sha256": "c" * 64,
+                }],
+                bundle_version="0.0.9",
+            )
+            commit["old_payload"] = old_payload
+            commit["old_sha256"] = managed_baseline_digest(old_payload)
+            write_managed_artifact_baseline(baseline_path, old_payload)
+            write_transaction_journal(journal_path, make_plan(), baseline_commit=commit)
+            for phase in (
+                "source_updating", "source_updated", "dependencies_installing",
+                "dependencies_installed", "verifying", "committing_baseline",
+            ):
+                transition_transaction_journal(journal_path, phase)
+
+            corrupted_bytes = b"{\\"schema_version\\": 1, invalid json"
+            baseline_path.write_bytes(corrupted_bytes)
+            with self.assertRaisesRegex(RuntimeError, "Cannot read managed artifact baseline"):
+                recover_transaction(journal_path, lambda: None, lambda: None)
+
+            self.assertEqual(baseline_path.read_bytes(), corrupted_bytes)
+            self.assertEqual(
+                load_transaction_journal(journal_path)["phase"],
+                "committing_baseline",
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
