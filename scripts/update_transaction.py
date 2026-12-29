@@ -178,13 +178,17 @@ def build_transaction_plan(
 def build_transaction_plan_from_environment(
     pip_report: dict,
     distributions=None,
+    managed_baseline: dict[str, dict] | None = None,
 ) -> dict:
     """Collect the current environment and build a provenance-aware plan.
 
     This is the runtime entry point for the updater. The collector is read-only;
     all installation and rollback decisions remain the caller's responsibility.
     """
-    snapshot = collect_installed_artifacts(distributions=distributions)
+    snapshot = collect_installed_artifacts(
+        distributions=distributions,
+        managed_baseline=managed_baseline,
+    )
     plan = build_transaction_plan(
         pip_report,
         snapshot["installed_versions"],
