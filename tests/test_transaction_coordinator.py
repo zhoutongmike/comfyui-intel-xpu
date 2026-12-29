@@ -475,6 +475,33 @@ class CoordinatorTests(unittest.TestCase):
             "new_sha256": managed_baseline_digest(candidate),
         }
 
+    def test_recovery_requires_expected_baseline_path_before_any_action(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            journal_path = root / "transaction.json"
+            baseline_path = root / "managed-artifacts.json"
+            commit = self._baseline_commit(journal_path, baseline_path)
+            write_transaction_journal(journal_path, make_plan(), baseline_commit=commit)
+            for phase in (
+                "source_updating", "source_updated", "dependencies_installing",
+                "dependencies_installed", "verifying", "committing_baseline",
+            ):
+                transition_transaction_journal(journal_path, phase)
+
+            original_journal = journal_path.read_bytes()
+            calls = []
+
+            with self.assertRaisesRegex(RuntimeError, "expected_baseline_path is required"):
+                recover_transaction(
+                    journal_path,
+                    lambda: calls.append("rollback-dependencies"),
+                    lambda: calls.append("rollback-source"),
+                )
+
+            self.assertEqual(calls, [])
+            self.assertEqual(journal_path.read_bytes(), original_journal)
+            self.assertFalse(baseline_path.exists())
+
     def test_successful_transaction_commits_managed_baseline(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
