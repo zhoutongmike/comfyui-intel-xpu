@@ -168,6 +168,8 @@ class InstalledArtifactCollectorTests(unittest.TestCase):
     def test_baseline_loader_validates_schema_and_artifact_records(self):
         payload = {
             "schema_version": MANAGED_BASELINE_SCHEMA_VERSION,
+            "bundle_id": "comfyui-intel-xpu",
+            "bundle_version": "0.1.0",
             "artifacts": [managed_record()],
         }
         with tempfile.TemporaryDirectory() as temp:
@@ -180,7 +182,9 @@ class InstalledArtifactCollectorTests(unittest.TestCase):
     def test_baseline_loader_rejects_duplicate_names_and_invalid_hashes(self):
         payload = {
             "schema_version": MANAGED_BASELINE_SCHEMA_VERSION,
-            "artifacts": [managed_record(), managed_record(name="DEMO")],
+            "bundle_id": "comfyui-intel-xpu",
+            "bundle_version": "0.1.0",
+            "artifacts": [managed_record(), managed_record()],
         }
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "artifact-baseline.json"
