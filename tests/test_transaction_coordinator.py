@@ -270,6 +270,22 @@ class CoordinatorTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Invalid transaction phase transition"):
                 transition_transaction_journal(path, "dependencies_installed")
 
+    def test_verifying_cannot_skip_baseline_commit_when_candidate_exists(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            journal_path = root / "transaction.json"
+            baseline_path = root / "managed-artifacts.json"
+            commit = self._baseline_commit(journal_path, baseline_path)
+            write_transaction_journal(journal_path, make_plan(), baseline_commit=commit)
+            for phase in (
+                "source_updating", "source_updated", "dependencies_installing",
+                "dependencies_installed", "verifying",
+            ):
+                transition_transaction_journal(journal_path, phase)
+            with self.assertRaisesRegex(RuntimeError, "must pass through committing_baseline"):
+                transition_transaction_journal(journal_path, "verified")
+            self.assertEqual(load_transaction_journal(journal_path)["phase"], "verifying")
+
     def test_terminal_transaction_is_not_rolled_back_again(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "transaction.json"
