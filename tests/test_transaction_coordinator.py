@@ -392,6 +392,28 @@ class CoordinatorTests(unittest.TestCase):
             )
             self.assertEqual(calls, ["rollback-source"])
 
+    def test_initial_journal_link_failure_does_not_publish_partial_record(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+
+            with patch(
+                "scripts.update_transaction.os.link",
+                side_effect=OSError("simulated initial journal link failure"),
+            ):
+                with self.assertRaisesRegex(
+                    OSError, "simulated initial journal link failure"
+                ):
+                    write_transaction_journal(path, make_plan())
+
+            # Initial publication failed: no transaction journal may appear.
+            self.assertFalse(path.exists())
+
+            # The staged candidate must be removed even when hard-link
+            # publication fails.
+            self.assertEqual(
+                list(path.parent.glob(f".{path.name}.*.tmp")), []
+            )
+
     def test_journal_file_fsync_failure_preserves_previous_record(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "transaction.json"
