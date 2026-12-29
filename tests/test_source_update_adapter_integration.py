@@ -103,13 +103,17 @@ class SourceUpdateAdapterIntegrationTests(unittest.TestCase):
         )
 
     def assert_revision_is_clean(self, commit: pygit2.Commit) -> None:
-        self.assertEqual(self.repo.head.target, commit.id)
-        self.assertTrue(self.repo.head_is_detached)
-        actual_tree = self.repo.index.write_tree()
+        # The adapter deliberately opens a fresh Repository for each callback.
+        # Do not assert through self.repo: that long-lived handle can retain a
+        # stale Index cache after another Repository instance updates the disk.
+        observed_repo = pygit2.Repository(str(self.comfyui_dir))
+        self.assertEqual(observed_repo.head.target, commit.id)
+        self.assertTrue(observed_repo.head_is_detached)
+        actual_tree = observed_repo.index.write_tree()
         if actual_tree != commit.tree.id:
             index_entries = [
                 (entry.path, str(entry.id), entry.mode)
-                for entry in self.repo.index
+                for entry in observed_repo.index
             ]
             expected_entries = [
                 (entry.name, str(entry.id), entry.filemode)
@@ -120,9 +124,9 @@ class SourceUpdateAdapterIntegrationTests(unittest.TestCase):
                 f"actual={actual_tree}, expected={commit.tree.id}, "
                 f"index_entries={index_entries!r}, "
                 f"expected_root_entries={expected_entries!r}, "
-                f"status={self.repo.status()!r}"
+                f"status={observed_repo.status()!r}"
             )
-        self.assertEqual(self.repo.status(), {})
+        self.assertEqual(observed_repo.status(), {})
 
     def test_real_checkout_verify_rollback_and_repeated_calls(self):
         ops = self.operations()
