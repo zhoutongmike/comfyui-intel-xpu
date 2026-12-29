@@ -164,9 +164,17 @@ def prepare_source_update(portable_root: Path | str, target_version: str) -> dic
     return validate_source_update_metadata(metadata)
 
 
-def _open_repository(metadata: dict) -> tuple[pygit2.Repository, Path]:
+def _open_repository(
+    metadata: dict,
+    expected_portable_root: Path | str,
+) -> tuple[pygit2.Repository, Path]:
     record = validate_source_update_metadata(metadata)
-    comfyui_dir = Path(record["comfyui_dir"])
+    expected_root = Path(expected_portable_root).expanduser().resolve()
+    if Path(record["portable_root"]) != expected_root:
+        raise RuntimeError(
+            "Recorded Portable root does not match the caller's expected Portable root."
+        )
+    comfyui_dir = expected_root / "ComfyUI"
     if not comfyui_dir.is_dir():
         raise RuntimeError(f"ComfyUI repository directory is missing: {comfyui_dir}")
     repo = pygit2.Repository(str(comfyui_dir))
@@ -227,12 +235,21 @@ def _ensure_backup_branch(
         )
 
 
-def build_source_update_operations(metadata: dict) -> SourceUpdateOperations:
-    """Rebuild source update, verification, and rollback callbacks from Journal data."""
+def build_source_update_operations(
+    metadata: dict,
+    *,
+    expected_portable_root: Path | str,
+) -> SourceUpdateOperations:
+    """Rebuild callbacks from Journal data, anchored to a caller-trusted Portable root."""
     record = validate_source_update_metadata(metadata)
+    expected_root = Path(expected_portable_root).expanduser().resolve()
+    if Path(record["portable_root"]) != expected_root:
+        raise RuntimeError(
+            "Recorded Portable root does not match the caller's expected Portable root."
+        )
 
     def source_update() -> None:
-        repo, comfyui_dir = _open_repository(record)
+        repo, comfyui_dir = _open_repository(record, expected_root)
         old_commit = _resolve_commit(repo, record["old_commit"])
         target_commit = _resolve_commit(repo, record["target_commit"])
         current = _head_commit(repo)
