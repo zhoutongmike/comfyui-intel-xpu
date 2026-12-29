@@ -21,7 +21,7 @@ SOURCE_METADATA_SCHEMA_VERSION = 1
 _COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 _VERSION_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 _BACKUP_BRANCH_RE = re.compile(
-    r"^backup_before_update_[0-9]{8}_[0-9]{6}(?:_[2-9][0-9]*)?$"
+    r"^backup_before_update_[0-9]{8}_[0-9]{6}(?:_[2-9]|_[1-9][0-9]+)?$"
 )
 _REQUIRED_FIELDS = {
     "schema_version",
@@ -290,21 +290,18 @@ def build_source_update_operations(metadata: dict) -> SourceUpdateOperations:
         # Recheck ignored paths during recovery: users may have created files
         # after an interrupted update. FORCE checkout must not overwrite them.
         updater.ensure_no_ignored_path_conflicts(
-            repo, comfyui_dir, old_commit, target_commit
+            repo, comfyui_dir, current, old_commit
         )
+        # Never force-reset tracked edits made after an interruption. If a crash
+        # left a partially checked-out worktree, stop for manual inspection
+        # rather than risk overwriting user changes.
+        updater.ensure_no_tracked_changes(repo)
 
         if current.id == old_commit.id:
-            try:
-                updater.ensure_no_tracked_changes(repo)
-            except RuntimeError:
-                # A checkout interrupted before HEAD moved can leave a partial
-                # worktree/index update. The recorded old tree is the recovery target.
-                pass
-            else:
-                _verify_revision(
-                    repo, comfyui_dir, old_commit, record["old_version"]
-                )
-                return
+            _verify_revision(
+                repo, comfyui_dir, old_commit, record["old_version"]
+            )
+            return
 
         updater.rollback(repo, old_commit)
         _verify_revision(
