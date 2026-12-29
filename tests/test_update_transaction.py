@@ -671,8 +671,16 @@ class TransactionPlanTests(unittest.TestCase):
                     write_transaction_journal(path, plan)
 
             self.assertEqual(path.read_bytes(), competitor)
-            self.assertEqual(len(cleanup_attempts), 2)
-            self.assertFalse(cleanup_attempts[0].exists())
+            # os.link() raised before publication; the finally block makes
+            # one cleanup attempt. If that unlink also fails, the staged
+            # temporary file remains, but the competing journal is untouched.
+            self.assertEqual(len(cleanup_attempts), 1)
+            self.assertTrue(cleanup_attempts[0].exists())
+            self.assertEqual(
+                load_transaction_journal(path)["owner"],
+                "competing writer",
+            )
+            cleanup_attempts[0].unlink()
             self.assertEqual(list(Path(temp).glob(".*.tmp")), [])
 
     def test_initial_journal_publication_is_complete_and_exclusive(self):
