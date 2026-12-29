@@ -589,6 +589,62 @@ raise AssertionError("expected abrupt process exit")
             self.assertEqual(calls, [])
             self.assertEqual(load_transaction_journal(path)["phase"], "rolled_back")
 
+    def test_recovers_when_initial_journal_temporary_cleanup_keeps_failing(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            original_unlink = Path.unlink
+            unlink_attempts = []
+            temporary_paths = []
+
+            def fail_temporary_unlink(candidate, *args, **kwargs):
+                if (
+                    candidate.name.startswith(f".{path.name}.")
+                    and candidate.name.endswith(".tmp")
+                ):
+                    unlink_attempts.append(candidate)
+                    temporary_paths.append(candidate)
+                    raise OSError("simulated persistent temporary unlink failure")
+                return original_unlink(candidate, *args, **kwargs)
+
+            with patch(
+                "scripts.update_transaction.Path.unlink",
+                new=fail_temporary_unlink,
+            ):
+                with self.assertRaisesRegex(
+                    OSError, "simulated persistent temporary unlink failure"
+                ):
+                    write_transaction_journal(path, make_plan())
+
+            # Publication succeeded before both cleanup attempts failed. The
+            # journal and its temporary hard link therefore both remain.
+            self.assertEqual(len(unlink_attempts), 2)
+            self.assertTrue(path.exists())
+            temporary_path = temporary_paths[0]
+            self.assertTrue(temporary_path.exists())
+            self.assertEqual(load_transaction_journal(path)["phase"], "prepared")
+            self.assertEqual(
+                json.loads(temporary_path.read_text(encoding="utf-8"))["phase"],
+                "prepared",
+            )
+
+            calls = []
+            result = recover_transaction(
+                path,
+                rollback_dependencies=lambda: calls.append("dependencies"),
+                rollback_source=lambda: calls.append("source"),
+            )
+            self.assertEqual(result, "rolled_back")
+            self.assertEqual(calls, [])
+            self.assertEqual(load_transaction_journal(path)["phase"], "rolled_back")
+
+            # Recovery must not mistake the stale staging hard link for the
+            # authoritative journal or require it to be removed.
+            self.assertTrue(temporary_path.exists())
+            self.assertEqual(
+                json.loads(temporary_path.read_text(encoding="utf-8"))["phase"],
+                "prepared",
+            )
+
     def test_initial_journal_link_failure_does_not_publish_partial_record(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "transaction.json"
