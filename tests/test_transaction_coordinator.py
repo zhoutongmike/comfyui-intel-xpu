@@ -390,6 +390,27 @@ class CoordinatorTests(unittest.TestCase):
             )
             self.assertEqual(calls, ["rollback-source"])
 
+    def test_journal_replace_failure_preserves_previous_record_and_cleans_temporary_file(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            write_transaction_journal(path, make_plan())
+            original_bytes = path.read_bytes()
+
+            def fail_replace(source, destination):
+                raise OSError("simulated atomic replace failure")
+
+            with patch("scripts.update_transaction.os.replace", side_effect=fail_replace):
+                with self.assertRaisesRegex(OSError, "simulated atomic replace failure"):
+                    transition_transaction_journal(path, "source_updating")
+
+            # A failed publication must leave the last durable journal intact.
+            self.assertEqual(path.read_bytes(), original_bytes)
+            self.assertEqual(load_transaction_journal(path)["phase"], "prepared")
+
+            # The staged candidate must not accumulate after a failed replace.
+            temporary_files = list(path.parent.glob(f".{path.name}.*.tmp"))
+            self.assertEqual(temporary_files, [])
+
     def test_recovery_preserves_rollback_error_if_journal_recording_fails(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "transaction.json"
