@@ -498,6 +498,92 @@ class CoordinatorTests(unittest.TestCase):
                 commit["new_payload"],
             )
 
+    def test_transaction_reports_success_if_baseline_commit_recovers_after_journal_write_failure(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            journal_path = root / "transaction.json"
+            baseline_path = root / "managed-artifacts.json"
+            commit = self._baseline_commit(journal_path, baseline_path)
+
+            original_transition = transition_transaction_journal
+            fail_verified_once = True
+
+            def fail_first_verified_write(path, phase, updates=None):
+                nonlocal fail_verified_once
+                if phase == "verified" and fail_verified_once:
+                    fail_verified_once = False
+                    raise OSError("simulated final journal write failure")
+                return original_transition(path, phase, updates)
+
+            rollback_calls = []
+            with patch(
+                "scripts.transaction_coordinator.transition_transaction_journal",
+                side_effect=fail_first_verified_write,
+            ):
+                result = run_transaction(
+                    journal_path,
+                    make_plan(),
+                    source_update=lambda: None,
+                    dependency_install=lambda: None,
+                    verify=lambda: None,
+                    rollback_dependencies=lambda: rollback_calls.append("dependencies"),
+                    rollback_source=lambda: rollback_calls.append("source"),
+                    baseline_commit=commit,
+                )
+
+            self.assertEqual(result, "verified")
+            self.assertEqual(rollback_calls, [])
+            journal = load_transaction_journal(journal_path)
+            self.assertEqual(journal["phase"], "verified")
+            self.assertEqual(journal["failed_phase"], "committing_baseline")
+            self.assertIn("simulated final journal write failure", journal["last_error"])
+            self.assertEqual(
+                read_managed_artifact_baseline_payload(baseline_path),
+                commit["new_payload"],
+            )
+
+    def test_recovery_retries_verified_journal_write_when_candidate_baseline_exists(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            journal_path = root / "transaction.json"
+            baseline_path = root / "managed-artifacts.json"
+            commit = self._baseline_commit(journal_path, baseline_path)
+            write_transaction_journal(journal_path, make_plan(), baseline_commit=commit)
+            for phase in (
+                "source_updating", "source_updated", "dependencies_installing",
+                "dependencies_installed", "verifying", "committing_baseline",
+            ):
+                transition_transaction_journal(journal_path, phase)
+            write_managed_artifact_baseline(baseline_path, commit["new_payload"])
+
+            original_transition = transition_transaction_journal
+            fail_verified_once = True
+
+            def fail_first_verified_write(path, phase, updates=None):
+                nonlocal fail_verified_once
+                if phase == "verified" and fail_verified_once:
+                    fail_verified_once = False
+                    raise OSError("simulated final journal write failure")
+                return original_transition(path, phase, updates)
+
+            with patch(
+                "scripts.transaction_coordinator.transition_transaction_journal",
+                side_effect=fail_first_verified_write,
+            ):
+                with self.assertRaisesRegex(OSError, "simulated final journal write failure"):
+                    recover_transaction(journal_path, lambda: None, lambda: None)
+
+            self.assertEqual(load_transaction_journal(journal_path)["phase"], "committing_baseline")
+            self.assertEqual(
+                recover_transaction(journal_path, lambda: None, lambda: None),
+                "verified",
+            )
+            self.assertEqual(load_transaction_journal(journal_path)["phase"], "verified")
+            self.assertEqual(
+                read_managed_artifact_baseline_payload(baseline_path),
+                commit["new_payload"],
+            )
+
     def test_recovery_replays_baseline_replace_after_commit_intent(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

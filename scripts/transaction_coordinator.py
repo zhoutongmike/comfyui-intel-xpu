@@ -299,7 +299,7 @@ def _run_transaction_locked(
                 f"Do not retry automatically; inspect the environment and journal: {journal_path}"
             ) from exc
         try:
-            _recover_transaction_locked(
+            recovery_result = _recover_transaction_locked(
                 journal_path,
                 rollback_dependencies=rollback_dependencies,
                 rollback_source=rollback_source,
@@ -310,6 +310,11 @@ def _run_transaction_locked(
                 f"automatic rollback also failed ({type(rollback_error).__name__}: {rollback_error}). "
                 f"Recovery journal: {journal_path}"
             ) from exc
+        if recovery_result == "verified":
+            # The baseline may already have been atomically replaced when the
+            # final journal transition failed. Recovery completes that commit;
+            # report the durable outcome rather than misreporting a rollback.
+            return "verified"
         raise RuntimeError(
             f"Update failed and was rolled back: {type(exc).__name__}: {exc}"
         ) from exc
