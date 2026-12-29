@@ -227,6 +227,78 @@ class CoordinatorTests(unittest.TestCase):
             self.assertFalse(state["source_updated"])
             self.assertEqual(load_transaction_journal(path)["phase"], "rolled_back")
 
+    def test_system_exit_during_dependency_install_preserves_recoverable_state(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            state = {"source_updated": False, "dependencies_installed": False}
+            calls = []
+            original_transition = transition_transaction_journal
+
+            def exit_before_dependencies_installed(journal_path, phase, updates=None):
+                if phase == "dependencies_installed":
+                    raise SystemExit(23)
+                return original_transition(journal_path, phase, updates)
+
+            def source_update():
+                calls.append("source-update")
+                state["source_updated"] = True
+
+            def dependency_install():
+                calls.append("dependency-install")
+                state["dependencies_installed"] = True
+
+            def rollback_dependencies():
+                calls.append("rollback-dependencies")
+                state["dependencies_installed"] = False
+
+            def rollback_source():
+                calls.append("rollback-source")
+                state["source_updated"] = False
+
+            with patch(
+                "scripts.transaction_coordinator.transition_transaction_journal",
+                side_effect=exit_before_dependencies_installed,
+            ):
+                with self.assertRaises(SystemExit) as caught:
+                    run_transaction(
+                        path,
+                        make_plan(),
+                        source_update=source_update,
+                        dependency_install=dependency_install,
+                        verify=lambda: self.fail("verification must not run"),
+                        rollback_dependencies=rollback_dependencies,
+                        rollback_source=rollback_source,
+                    )
+
+            self.assertEqual(caught.exception.code, 23)
+            self.assertEqual(
+                load_transaction_journal(path)["phase"], "dependencies_installing"
+            )
+            self.assertTrue(state["source_updated"])
+            self.assertTrue(state["dependencies_installed"])
+            self.assertEqual(calls, ["source-update", "dependency-install"])
+
+            result = recover_transaction(
+                path,
+                rollback_dependencies=rollback_dependencies,
+                rollback_source=rollback_source,
+            )
+
+            self.assertEqual(result, "rolled_back")
+            self.assertEqual(
+                calls,
+                [
+                    "source-update",
+                    "dependency-install",
+                    "rollback-dependencies",
+                    "rollback-source",
+                ],
+            )
+            self.assertFalse(state["dependencies_installed"])
+            self.assertFalse(state["source_updated"])
+            self.assertEqual(load_transaction_journal(path)["phase"], "rolled_back")
+
+
     def test_interrupted_dependency_install_recovers_after_process_restart(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "transaction.json"
