@@ -9,6 +9,8 @@ on:
       - "scripts/update_transaction.py"
       - "scripts/transaction_coordinator.py"
       - "scripts/installed_artifacts.py"
+      - "scripts/managed_baseline.py"
+      - "tests/test_managed_baseline.py"
       - "scripts/transaction_preparation.py"
       - "tests/test_dependency_update.py"
       - "tests/test_update_transaction.py"
@@ -64,6 +66,8 @@ jobs:
           python -m unittest discover -s tests -p "test_transaction_coordinator.py" -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p "test_installed_artifacts.py" -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p "test_managed_baseline.py" -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p "test_transaction_preparation.py" -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
