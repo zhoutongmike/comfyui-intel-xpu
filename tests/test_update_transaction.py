@@ -554,6 +554,41 @@ class TransactionPlanTests(unittest.TestCase):
             self.assertTrue(cleanup_attempts[0].exists())
             cleanup_attempts[0].unlink()
 
+    def test_journal_fdopen_failure_preserves_previous_record_and_cleans_temp(self):
+        import os
+        from unittest.mock import patch
+        import scripts.update_transaction as transaction_module
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            plan = {
+                "install": [],
+                "rollback_requirements": [],
+                "rollback_blockers": [],
+                "newly_introduced": [],
+            }
+            write_transaction_journal(path, plan)
+            original = path.read_bytes()
+            descriptors = []
+
+            def fail_fdopen(descriptor, mode):
+                descriptors.append(descriptor)
+                os.close(descriptor)
+                raise OSError("simulated journal fdopen failure")
+
+            with patch.object(
+                transaction_module.os, "fdopen", side_effect=fail_fdopen
+            ):
+                with self.assertRaisesRegex(
+                    OSError, "simulated journal fdopen failure"
+                ):
+                    transition_transaction_journal(path, "source_updating")
+
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(load_transaction_journal(path)["phase"], "prepared")
+            self.assertEqual(len(descriptors), 1)
+            self.assertEqual(list(Path(temp).glob(".*.tmp")), [])
+
     def test_journal_temporary_creation_failure_preserves_previous_record(self):
         from unittest.mock import patch
 
