@@ -118,5 +118,114 @@ class Pygit2IndexSyncDiagnosticTests(unittest.TestCase):
             report("after_force_read_reopened_index", reopened_repo)
 
 
+    def test_report_index_state_across_multiple_repository_handles(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            repo_path = root / "ComfyUI"
+            repo_path.mkdir()
+            repo_a = pygit2.init_repository(str(repo_path), bare=False)
+            signature = pygit2.Signature(
+                "Multi Handle Diagnostic", "multi-handle@example.invalid"
+            )
+
+            (repo_path / ".gitignore").write_text(
+                "/user_data/\\n", encoding="utf-8"
+            )
+            (repo_path / "tracked.txt").write_text(
+                "old source\\n", encoding="utf-8"
+            )
+            user_data = repo_path / "user_data"
+            user_data.mkdir()
+            (user_data / "config.json").write_text(
+                '{"source": "old"}\\n', encoding="utf-8"
+            )
+
+            index_a = repo_a.index
+            index_a.add_all()
+            index_a.add("user_data/config.json")
+            index_a.write()
+            old_tree = index_a.write_tree()
+            old_commit_id = repo_a.create_commit(
+                "refs/heads/main",
+                signature,
+                signature,
+                "old revision",
+                old_tree,
+                [],
+            )
+
+            (repo_path / "tracked.txt").write_text(
+                "target source\\n", encoding="utf-8"
+            )
+            (user_data / "config.json").unlink()
+            index_a.remove("user_data/config.json")
+            index_a.add("tracked.txt")
+            index_a.write()
+            target_tree = index_a.write_tree()
+            target_commit_id = repo_a.create_commit(
+                None,
+                signature,
+                signature,
+                "target revision",
+                target_tree,
+                [old_commit_id],
+            )
+
+            old_commit = repo_a[old_commit_id]
+            target_commit = repo_a[target_commit_id]
+            repo_a.checkout_tree(
+                old_commit, strategy=pygit2.GIT_CHECKOUT_FORCE
+            )
+            index_a.read_tree(old_commit.tree)
+            index_a.write()
+            repo_a.set_head(old_commit_id)
+
+            # Prime and retain Repository A's Index before opening B. This
+            # makes any per-handle cache behavior observable after B updates.
+            index_a = repo_a.index
+            before_a = _index_snapshot(repo_a)
+            print(
+                "PYGIT2_MULTI_HANDLE_DIAGNOSTIC "
+                f"version={pygit2.__version__} stage=baseline "
+                f"head={repo_a.head.target} snapshot={before_a!r}",
+                flush=True,
+            )
+
+            repo_b = pygit2.Repository(str(repo_path))
+            repo_b.checkout_tree(
+                repo_b[target_commit_id],
+                strategy=pygit2.GIT_CHECKOUT_SAFE,
+            )
+
+            def report(stage: str, active_repo: pygit2.Repository,
+                       active_index=None) -> None:
+                index = active_repo.index if active_index is None else active_index
+                entries = [
+                    (entry.path, str(entry.id), entry.mode)
+                    for entry in index
+                ]
+                try:
+                    tree_id = str(index.write_tree())
+                except Exception as exc:
+                    tree_id = (
+                        f"<write_tree failed: {type(exc).__name__}: {exc}>"
+                    )
+                print(
+                    "PYGIT2_MULTI_HANDLE_DIAGNOSTIC "
+                    f"version={pygit2.__version__} stage={stage} "
+                    f"head={active_repo.head.target} "
+                    f"expected_tree={target_commit.tree.id} "
+                    f"snapshot={{'tree': tree_id, 'entries': entries}}",
+                    flush=True,
+                )
+
+            report("repository_a_held_index", repo_a, index_a)
+            report("repository_a_current_index", repo_a)
+            report("repository_b_index", repo_b)
+
+            repo_c = pygit2.Repository(str(repo_path))
+            report("repository_c_reopened_index", repo_c)
+
+
 if __name__ == "__main__":
     unittest.main()
