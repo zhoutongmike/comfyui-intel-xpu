@@ -634,6 +634,47 @@ class TransactionPlanTests(unittest.TestCase):
             self.assertFalse(unlink_attempts[0].exists())
             self.assertEqual(list(Path(temp).glob(".*.tmp")), [])
 
+    def test_initial_journal_link_race_and_temporary_cleanup_failure_preserve_competitor(self):
+        from unittest.mock import patch
+        import scripts.update_transaction as transaction_module
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            plan = {
+                "install": [],
+                "rollback_requirements": [],
+                "rollback_blockers": [],
+                "newly_introduced": [],
+            }
+            competitor = b'{"phase":"prepared","owner":"competing writer"}\\n'
+            real_unlink = Path.unlink
+            cleanup_attempts = []
+
+            def publish_competitor_then_lose_race(source, destination):
+                Path(destination).write_bytes(competitor)
+                raise FileExistsError("simulated competing journal publication")
+
+            def fail_first_temporary_cleanup(candidate, *args, **kwargs):
+                if candidate.name.startswith(f".{path.name}.") and candidate.suffix == ".tmp":
+                    cleanup_attempts.append(candidate)
+                    if len(cleanup_attempts) == 1:
+                        raise OSError("simulated race cleanup failure")
+                return real_unlink(candidate, *args, **kwargs)
+
+            with patch.object(
+                transaction_module.os, "link",
+                side_effect=publish_competitor_then_lose_race,
+            ), patch.object(
+                Path, "unlink", new=fail_first_temporary_cleanup
+            ):
+                with self.assertRaisesRegex(OSError, "simulated race cleanup failure"):
+                    write_transaction_journal(path, plan)
+
+            self.assertEqual(path.read_bytes(), competitor)
+            self.assertEqual(len(cleanup_attempts), 2)
+            self.assertFalse(cleanup_attempts[0].exists())
+            self.assertEqual(list(Path(temp).glob(".*.tmp")), [])
+
     def test_initial_journal_publication_is_complete_and_exclusive(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "transaction.json"
