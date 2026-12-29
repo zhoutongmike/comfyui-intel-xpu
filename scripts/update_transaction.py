@@ -47,11 +47,11 @@ TRANSACTION_TRANSITIONS = {
     "dependencies_installing": {"dependencies_installed", "rolling_back_dependencies", "rollback_failed"},
     "dependencies_installed": {"verifying", "rolling_back_dependencies", "rollback_failed"},
     "verifying": {"committing_baseline", "rolling_back_dependencies", "rollback_failed"},
-    "committing_baseline": {"verified"},
+    "committing_baseline": {"verified", "rollback_failed"},
     "rolling_back_dependencies": {"dependencies_rolled_back", "rollback_failed"},
     "dependencies_rolled_back": {"rolling_back_source", "rollback_failed"},
     "rolling_back_source": {"rolled_back", "rollback_failed"},
-    "rollback_failed": {"rolling_back_dependencies", "rolling_back_source", "committing_baseline", "rolled_back"},
+    "rollback_failed": {"rolling_back_dependencies", "rolling_back_source", "committing_baseline", "verified", "rolled_back"},
     "verified": set(),
     "rolled_back": set(),
 }
@@ -439,6 +439,9 @@ def transition_transaction_journal(
     current = payload["phase"]
     # Same-phase updates are needed to durably attach recovery evidence before
     # invoking rollback callbacks. They do not advance the state machine.
+    if phase == "verified" and current == "rollback_failed":
+        if payload.get("failed_phase") != "committing_baseline":
+            raise RuntimeError("Only a completed baseline commit may recover directly to verified.")
     if phase != current and phase not in TRANSACTION_TRANSITIONS[current]:
         raise RuntimeError(
             f"Invalid transaction phase transition: {current} -> {phase}"
