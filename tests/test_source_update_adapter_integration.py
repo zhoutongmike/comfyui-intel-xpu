@@ -105,7 +105,23 @@ class SourceUpdateAdapterIntegrationTests(unittest.TestCase):
     def assert_revision_is_clean(self, commit: pygit2.Commit) -> None:
         self.assertEqual(self.repo.head.target, commit.id)
         self.assertTrue(self.repo.head_is_detached)
-        self.assertEqual(self.repo.index.write_tree(), commit.tree.id)
+        actual_tree = self.repo.index.write_tree()
+        if actual_tree != commit.tree.id:
+            index_entries = [
+                (entry.path, str(entry.id), entry.mode)
+                for entry in self.repo.index
+            ]
+            expected_entries = [
+                (entry.name, str(entry.id), entry.filemode)
+                for entry in commit.tree
+            ]
+            self.fail(
+                "Index tree differs from commit tree: "
+                f"actual={actual_tree}, expected={commit.tree.id}, "
+                f"index_entries={index_entries!r}, "
+                f"expected_root_entries={expected_entries!r}, "
+                f"status={self.repo.status()!r}"
+            )
         self.assertEqual(self.repo.status(), {})
 
     def test_real_checkout_verify_rollback_and_repeated_calls(self):
