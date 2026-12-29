@@ -435,9 +435,10 @@ def checkout_detached(repo: pygit2.Repository, commit: pygit2.Commit) -> None:
     # Synchronize the worktree and rebuild the index from the target tree.
     # read_tree() updates entries but does not remove stale paths already in the index.
     repo.checkout_tree(commit, strategy=pygit2.GIT_CHECKOUT_SAFE)
-    repo.index.clear()
-    repo.index.read_tree(commit.tree)
-    repo.index.write()
+    index = repo.index
+    index.clear()
+    index.read_tree(commit.tree)
+    index.write()
     repo.set_head(commit.id)
 
 
@@ -448,9 +449,10 @@ def rollback(repo: pygit2.Repository, old_commit: pygit2.Commit) -> None:
     # leave the worktree and index partially updated, so rollback must force
     # the old tree back into place before synchronizing the index and HEAD.
     repo.checkout_tree(old_commit, strategy=pygit2.GIT_CHECKOUT_FORCE)
-    repo.index.clear()
-    repo.index.read_tree(old_commit.tree)
-    repo.index.write()
+    index = repo.index
+    index.clear()
+    index.read_tree(old_commit.tree)
+    index.write()
     repo.set_head(old_commit.id)
 
 
