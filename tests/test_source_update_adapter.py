@@ -90,6 +90,9 @@ class SourceUpdateAdapterTests(unittest.TestCase):
         old.id = pygit2.Oid(hex="1" * 40)
         target = MagicMock()
         target.id = pygit2.Oid(hex="2" * 40)
+        repo.branches.local = {
+            metadata["backup_branch"]: MagicMock(target=old.id)
+        }
         current = MagicMock()
         current.id = pygit2.Oid(hex=head_id)
         patches = [
