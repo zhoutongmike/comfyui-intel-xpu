@@ -42,6 +42,10 @@ class SourceUpdateAdapterIntegrationTests(unittest.TestCase):
         )
 
         self.repo.index.add_all()
+        # Explicitly force-track a placeholder beneath an ignored directory.
+        # This models the real ComfyUI tree and lets rollback detect a newly
+        # created ignored file that would overlap the old revision.
+        self.repo.index.add("user_data/config.json")
         self.repo.index.write()
         old_tree = self.repo.index.write_tree()
         self.old = self.repo.create_commit(
