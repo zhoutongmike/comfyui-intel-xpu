@@ -563,6 +563,44 @@ class TransactionPlanTests(unittest.TestCase):
             self.assertTrue(cleanup_attempts[0].exists())
             cleanup_attempts[0].unlink()
 
+    def test_initial_journal_link_and_temporary_cleanup_failures_publish_nothing(self):
+        from unittest.mock import patch
+        import scripts.update_transaction as transaction_module
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            plan = {
+                "install": [],
+                "rollback_requirements": [],
+                "rollback_blockers": [],
+                "newly_introduced": [],
+            }
+            real_unlink = Path.unlink
+            cleanup_attempts = []
+
+            def fail_temporary_cleanup(candidate, *args, **kwargs):
+                if candidate.name.startswith(f".{path.name}.") and candidate.suffix == ".tmp":
+                    cleanup_attempts.append(candidate)
+                    raise OSError("simulated initial journal cleanup failure")
+                return real_unlink(candidate, *args, **kwargs)
+
+            with patch.object(
+                transaction_module.os,
+                "link",
+                side_effect=OSError("simulated initial journal link failure"),
+            ), patch.object(
+                Path, "unlink", new=fail_temporary_cleanup
+            ):
+                with self.assertRaisesRegex(
+                    OSError, "simulated initial journal cleanup failure"
+                ):
+                    write_transaction_journal(path, plan)
+
+            self.assertFalse(path.exists())
+            self.assertEqual(len(cleanup_attempts), 1)
+            self.assertTrue(cleanup_attempts[0].exists())
+            cleanup_attempts[0].unlink()
+
     def test_initial_journal_publication_is_complete_and_exclusive(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "transaction.json"
