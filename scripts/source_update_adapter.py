@@ -277,7 +277,7 @@ def build_source_update_operations(
         )
 
     def verify() -> None:
-        repo, comfyui_dir = _open_repository(record)
+        repo, comfyui_dir = _open_repository(record, expected_root)
         target_commit = _resolve_commit(repo, record["target_commit"])
         _verify_revision(
             repo, comfyui_dir, target_commit, record["target_version"]
