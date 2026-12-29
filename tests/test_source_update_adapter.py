@@ -4,6 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
 
 from scripts.source_update_adapter import (
     SOURCE_METADATA_SCHEMA_VERSION,
@@ -75,10 +76,8 @@ class SourceUpdateAdapterTests(unittest.TestCase):
         repo = MagicMock()
         comfyui_dir = root / "ComfyUI"
         comfyui_dir.mkdir()
-        old = MagicMock()
-        old.id = "1" * 40
-        target = MagicMock()
-        target.id = "2" * 40
+        old = SimpleNamespace(id=SimpleNamespace(hex="1" * 40))
+        target = SimpleNamespace(id=SimpleNamespace(hex="2" * 40))
         current = MagicMock()
         current.id = head_id
         patches = [
