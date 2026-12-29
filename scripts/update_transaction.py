@@ -348,6 +348,8 @@ def _write_journal_payload(
     """Durably stage JSON, then atomically publish it in the same directory."""
     import tempfile
 
+    encoded = (json.dumps(payload, indent=2, sort_keys=True) + "\\n").encode("utf-8")
+
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary_name = tempfile.mkstemp(
         prefix=f".{path.name}.",
