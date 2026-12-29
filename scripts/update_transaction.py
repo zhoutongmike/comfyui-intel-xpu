@@ -51,7 +51,7 @@ TRANSACTION_TRANSITIONS = {
     "rolling_back_dependencies": {"dependencies_rolled_back", "rollback_failed"},
     "dependencies_rolled_back": {"rolling_back_source", "rollback_failed"},
     "rolling_back_source": {"rolled_back", "rollback_failed"},
-    "rollback_failed": {"rolling_back_dependencies", "rolling_back_source", "rolled_back"},
+    "rollback_failed": {"rolling_back_dependencies", "rolling_back_source", "committing_baseline", "rolled_back"},
     "verified": set(),
     "rolled_back": set(),
 }
