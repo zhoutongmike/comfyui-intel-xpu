@@ -180,7 +180,7 @@ class InstalledArtifactCollectorTests(unittest.TestCase):
     def test_baseline_loader_rejects_duplicate_names_and_invalid_hashes(self):
         payload = {
             "schema_version": MANAGED_BASELINE_SCHEMA_VERSION,
-            "artifacts": [managed_record(), managed_record(name="demo-pkg")],
+            "artifacts": [managed_record(), managed_record(name="DEMO")],
         }
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "artifact-baseline.json"
