@@ -411,6 +411,44 @@ class CoordinatorTests(unittest.TestCase):
             temporary_files = list(path.parent.glob(f".{path.name}.*.tmp"))
             self.assertEqual(temporary_files, [])
 
+    def test_recovers_when_directory_fsync_fails_after_journal_replace(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "transaction.json"
+            write_transaction_journal(path, make_plan())
+            transition_transaction_journal(path, "source_updating")
+
+            # Simulate a directory-fsync error after os.replace has published
+            # the new journal entry. The caller sees an exception, but the new
+            # complete journal is already visible and must guide recovery.
+            with patch(
+                "scripts.update_transaction._fsync_parent_directory",
+                side_effect=OSError("simulated directory fsync failure"),
+            ):
+                with self.assertRaisesRegex(
+                    OSError, "simulated directory fsync failure"
+                ):
+                    transition_transaction_journal(path, "source_updated")
+
+            self.assertEqual(
+                load_transaction_journal(path)["phase"], "source_updated"
+            )
+            self.assertEqual(
+                list(path.parent.glob(f".{path.name}.*.tmp")), []
+            )
+
+            calls = []
+            result = recover_transaction(
+                path,
+                rollback_dependencies=lambda: self.fail(
+                    "dependencies were not touched"
+                ),
+                rollback_source=lambda: calls.append("rollback-source"),
+            )
+
+            self.assertEqual(result, "rolled_back")
+            self.assertEqual(calls, ["rollback-source"])
+            self.assertEqual(load_transaction_journal(path)["phase"], "rolled_back")
+
     def test_recovery_preserves_rollback_error_if_journal_recording_fails(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "transaction.json"
