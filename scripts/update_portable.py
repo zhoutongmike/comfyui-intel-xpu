@@ -86,6 +86,16 @@ def _portable_paths(portable_root: Path) -> tuple[Path, Path, Path]:
         raise RuntimeError(
             f"Expected Portable Python 3.13, found {platform.python_version()}."
         )
+    try:
+        running_python = Path(sys.executable).resolve()
+        expected_python = python_exe.resolve()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise RuntimeError("Cannot safely resolve the running Portable Python executable.") from exc
+    if running_python != expected_python:
+        raise RuntimeError(
+            "Updater must run inside the selected ComfyUI Portable interpreter; "
+            f"expected {expected_python}, running {running_python}."
+        )
     return root, python_exe, comfyui_dir
 
 
