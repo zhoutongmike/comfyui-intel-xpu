@@ -18,7 +18,8 @@ baseline is a local rollback trust anchor based on this content comparison.
 - Every non-RECORD RECORD row must include a valid SHA256 and size.
 - The RECORD file itself must have empty hash and size.
 - Unsupported `.data` schemes (scripts, headers, data), unsafe paths,
-  duplicate ZIP members/RECORD rows, missing files, and any mismatch fail closed.
+  symbolic links, duplicate ZIP members/RECORD rows, unrecorded archive members,
+  missing files, and any mismatch fail closed.
 - Installer-generated files not listed in the wheel RECORD are not treated as
   wheel payload. Files listed in RECORD must match exactly.
 
@@ -34,9 +35,11 @@ for the currently installed versions into a dedicated directory:
 
 Supply one wheel for each distribution to certify. Download only from an index
 you trust. Review the printed package names, versions, file counts, and hashes.
-The tool writes the baseline only after every supplied wheel passes. Existing
-entries with a different version or digest are never overwritten; unrelated
-existing entries are retained.
+The tool requires exactly the six ComfyUI dependency distributions implicated
+by the current rollback-provenance block. The test suite may inject a smaller
+set to exercise isolated cases; the command-line tool cannot. It writes the
+baseline only after every wheel passes. Existing entries with a different
+version or digest are never overwritten; unrelated existing entries are retained.
 
 The utility does not download wheels itself and does not run as part of update
 or preflight. A failed check leaves the baseline untouched.
