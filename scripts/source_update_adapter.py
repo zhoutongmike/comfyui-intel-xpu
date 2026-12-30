@@ -164,6 +164,93 @@ def prepare_source_update(portable_root: Path | str, target_version: str) -> dic
     return validate_source_update_metadata(metadata)
 
 
+
+def prepare_source_update_read_only(
+    portable_root: Path | str,
+    target_version: str,
+    scratch_dir: Path | str,
+) -> tuple[dict, str]:
+    """Resolve and validate a release using an isolated bare repository.
+
+    All fetched Git objects and temporary refs are confined to scratch_dir.
+    The user's ComfyUI repository, refs, index, and worktree are only read.
+    """
+    import shutil
+
+    if not isinstance(target_version, str) or not _VERSION_RE.fullmatch(target_version):
+        raise RuntimeError("Version must be a stable numeric release such as 0.50.0 (without the leading v).")
+
+    root = Path(portable_root).expanduser().resolve()
+    comfyui_dir = (root / "ComfyUI").resolve()
+    if comfyui_dir.parent != root or comfyui_dir.name != "ComfyUI" or not comfyui_dir.is_dir():
+        raise RuntimeError(f"ComfyUI repository directory was not found: {comfyui_dir}")
+
+    repo = pygit2.Repository(str(comfyui_dir))
+    remote = updater.ensure_official_repository(repo)
+    updater.ensure_no_tracked_changes(repo)
+    if repo.head_is_unborn:
+        raise RuntimeError("The ComfyUI repository has no current commit.")
+
+    old_commit = repo[repo.head.target].peel(pygit2.Commit)
+    old_version = updater.read_version(comfyui_dir)
+    if old_version == target_version:
+        raise RuntimeError(f"ComfyUI is already at v{target_version}; nothing to update.")
+
+    scratch = Path(scratch_dir).expanduser().resolve()
+    if scratch == root or root in scratch.parents or scratch in root.parents:
+        raise RuntimeError("Preflight Git scratch directory must be outside the Portable root.")
+    scratch.mkdir(parents=True, exist_ok=False)
+    bare_path = scratch / "objects.git"
+    try:
+        isolated = pygit2.init_repository(str(bare_path), bare=True)
+        isolated_remote = isolated.remotes.create("origin", remote.url)
+        tag_ref = f"refs/tags/v{target_version}"
+        isolated_remote.fetch([f"+{tag_ref}:{tag_ref}"])
+        target_commit = updater.resolve_release_tag(isolated, target_version)
+
+        current_paths = updater.collect_tracked_paths(repo, old_commit.tree)
+        target_paths = updater.collect_tracked_paths(isolated, target_commit.tree)
+        ignored_paths = updater.scan_ignored_paths(repo, comfyui_dir, current_paths)
+        current_index = updater.build_tracked_path_index(current_paths)
+        target_index = updater.build_tracked_path_index(target_paths)
+        conflicts = []
+        for ignored_path in ignored_paths:
+            for label, path_index in (("current", current_index), ("target", target_index)):
+                tracked = updater.find_conflicting_tracked_path(
+                    ignored_path, path_index[0], path_index[1]
+                )
+                if tracked is not None:
+                    conflicts.append((ignored_path, label, tracked))
+        if conflicts:
+            preview = "\\n".join(
+                f"  - ignored: {ignored} | {label} commit tracks: {tracked}"
+                for ignored, label, tracked in conflicts[:20]
+            )
+            raise RuntimeError(
+                "Ignored files or directories conflict with paths in the current or "
+                "target ComfyUI commit. The update was stopped to protect user data.\\n"
+                + preview
+            )
+
+        try:
+            requirements_blob = target_commit.tree["requirements.txt"]
+            requirements_text = requirements_blob.data.decode("utf-8-sig")
+        except (KeyError, UnicodeDecodeError) as exc:
+            raise RuntimeError("Target ComfyUI commit has no valid root requirements.txt.") from exc
+
+        metadata = {
+            "schema_version": SOURCE_METADATA_SCHEMA_VERSION,
+            "portable_root": str(root),
+            "comfyui_dir": str(comfyui_dir),
+            "old_commit": str(old_commit.id),
+            "target_commit": str(target_commit.id),
+            "old_version": old_version,
+            "target_version": target_version,
+            "backup_branch": _choose_backup_branch_name(repo),
+        }
+        return validate_source_update_metadata(metadata), requirements_text
+    finally:
+        shutil.rmtree(scratch, ignore_errors=False)
 def _open_repository(
     metadata: dict,
     expected_portable_root: Path | str,
