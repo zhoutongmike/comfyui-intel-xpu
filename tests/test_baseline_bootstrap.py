@@ -172,6 +172,61 @@ class BaselineBootstrapTests(unittest.TestCase):
                 )
             self.assertFalse((root / "baseline.json").exists())
 
+    def test_rejects_missing_installed_file(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            wheel_dir, site = root / "wheels", root / "site"
+            wheel_dir.mkdir(); site.mkdir()
+            wheel, members = make_wheel(wheel_dir)
+            for name, content in members.items():
+                if name == "demo_pkg/__init__.py":
+                    continue
+                path = site / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
+            with self.assertRaisesRegex(RuntimeError, "file is missing"):
+                verify_wheel_matches_distribution(wheel, FakeDistribution(site))
+
+    def test_rejects_record_without_self_entry(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            wheel_dir, site = root / "wheels", root / "site"
+            wheel_dir.mkdir(); site.mkdir()
+            wheel, members = make_wheel(wheel_dir)
+            dist_info = "demo_pkg-1.0.0.dist-info"
+            rows = []
+            for name, content in members.items():
+                digest = base64.urlsafe_b64encode(hashlib.sha256(content).digest()).decode().rstrip("=")
+                rows.append((name, "sha256=" + digest, str(len(content))))
+            buffer = io.StringIO(newline="")
+            csv.writer(buffer, lineterminator="\\n").writerows(rows)
+            with zipfile.ZipFile(wheel, "w") as archive:
+                for name, content in members.items():
+                    archive.writestr(name, content)
+                archive.writestr(f"{dist_info}/RECORD", buffer.getvalue())
+            with self.assertRaisesRegex(RuntimeError, "does not contain its own"):
+                verify_wheel_matches_distribution(wheel, FakeDistribution(site))
+
+    def test_baseline_write_failure_does_not_leave_partial_file(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            wheel_dir, site = root / "wheels", root / "site"
+            wheel_dir.mkdir(); site.mkdir()
+            wheel, members = make_wheel(wheel_dir)
+            for name, content in members.items():
+                path = site / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
+            baseline = root / "baseline.json"
+            with patch("scripts.baseline_bootstrap.write_managed_artifact_baseline", side_effect=OSError("simulated write failure")):
+                with self.assertRaisesRegex(OSError, "simulated write failure"):
+                    certify_wheel_directory(
+                        wheel_dir, baseline, bundle_version="0.1.0",
+                        distributions=[FakeDistribution(site)], required_names={"demo-pkg"},
+                    )
+            self.assertFalse(baseline.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
