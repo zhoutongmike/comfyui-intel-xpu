@@ -141,6 +141,24 @@ class DependencyTransactionAdapterArtifactTests(unittest.TestCase):
             self.assertEqual(calls, [])
 
 
+    def test_corrupt_wheel_archive_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            wheel_path = root / "demo_pkg-1.2-py3-none-any.whl"
+            wheel_path.write_bytes(b"not a valid zip archive")
+            digest = hashlib.sha256(wheel_path.read_bytes()).hexdigest()
+            calls = []
+            adapter = DependencyTransactionAdapter(
+                python_exe=Path(sys.executable),
+                artifact_dir=root,
+                command_runner=lambda command: calls.append(command),
+            )
+
+            with self.assertRaisesRegex(RuntimeError, "METADATA"):
+                adapter.install(install_plan(wheel_path, digest))
+            self.assertEqual(calls, [])
+
+
     def test_wheel_with_multiple_metadata_files_is_rejected(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
