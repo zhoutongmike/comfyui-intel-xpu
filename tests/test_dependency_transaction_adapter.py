@@ -141,6 +141,29 @@ class DependencyTransactionAdapterArtifactTests(unittest.TestCase):
             self.assertEqual(calls, [])
 
 
+    def test_wheel_with_multiple_metadata_files_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            wheel_path = root / "demo_pkg-1.2-py3-none-any.whl"
+            write_wheel(wheel_path)
+            with zipfile.ZipFile(wheel_path, "a") as wheel:
+                wheel.writestr(
+                    "another-1.0.dist-info/METADATA",
+                    "Metadata-Version: 2.1\\nName: another\\nVersion: 1.0\\n",
+                )
+            digest = hashlib.sha256(wheel_path.read_bytes()).hexdigest()
+            calls = []
+            adapter = DependencyTransactionAdapter(
+                python_exe=Path(sys.executable),
+                artifact_dir=root,
+                command_runner=lambda command: calls.append(command),
+            )
+
+            with self.assertRaisesRegex(RuntimeError, "exactly one"):
+                adapter.install(install_plan(wheel_path, digest))
+            self.assertEqual(calls, [])
+
+
     def test_empty_install_plan_does_not_invoke_pip(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
