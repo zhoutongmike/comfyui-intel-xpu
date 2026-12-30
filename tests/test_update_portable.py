@@ -43,6 +43,100 @@ class PortableUpdaterOrchestrationTests(unittest.TestCase):
             recover.assert_not_called()
             self.assertTrue(prepare.call_args.kwargs["preflight_only"])
 
+    def test_preflight_ready_verifies_artifacts_without_mutating_source_or_environment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            portable = root / "Portable"
+            comfyui = portable / "ComfyUI"
+            comfyui.mkdir(parents=True)
+            state = root / "state"
+            baseline = state / "managed-artifact-baseline.json"
+            python = portable / "python_embeded" / "python.exe"
+            manifest_path = root / "manifest.json"
+            source = {
+                "old_version": "0.50.0", "target_version": "0.51.0",
+                "old_commit": "a" * 40, "target_commit": "b" * 40,
+                "backup_branch": "backup_before_update",
+            }
+            plan = {
+                "install": [{
+                    "name": "sample-package", "version": "2.0",
+                    "previous_version": "1.0",
+                    "previous_artifact_sha256": "c" * 64,
+                    "artifact_filename": "sample_package-2.0-py3-none-any.whl",
+                    "artifact_url": "https://example.invalid/sample.whl",
+                    "artifact_sha256": "d" * 64,
+                }],
+                "rollback_requirements": ["sample-package==1.0"],
+                "rollback_blockers": [],
+                "installed_versions": {"sample-package": "1.0"},
+            }
+            manifest = {"protected_distributions": [], "torch": {"distribution": "torch", "version": "2.0"}}
+            target_artifacts = [{"filename": "sample_package-2.0-py3-none-any.whl"}]
+            rollback_artifacts = [{"filename": "sample_package-1.0-py3-none-any.whl"}]
+            commands = []
+
+            def run_command(command, *, label):
+                commands.append((command, label))
+                if label == "Resolve target ComfyUI dependencies (dry-run)":
+                    report = state / "transactions"
+                    transaction = next(report.iterdir())
+                    (transaction / "pip-install-report.json").write_text(
+                        '{"install": []}', encoding="utf-8"
+                    )
+
+            def write_requirements(_text, _manifest, staging):
+                staging.mkdir(parents=True, exist_ok=True)
+                return staging / "requirements.txt", staging / "constraints.txt", []
+
+            with patch("scripts.update_portable.read_managed_artifact_baseline_payload", return_value=None), \
+                 patch("scripts.update_portable.prepare_source_update_read_only", return_value=(source, "sample-package==2.0\\n")), \
+                 patch("scripts.update_portable.write_requirement_plan", side_effect=write_requirements), \
+                 patch("scripts.update_portable.build_pip_dry_run_command", return_value=["python", "pip", "--dry-run"]), \
+                 patch("scripts.update_portable._run_command", side_effect=run_command), \
+                 patch("scripts.update_portable.build_transaction_plan_from_environment", return_value=plan), \
+                 patch("scripts.transaction_preparation.validate_preparation_plan"), \
+                 patch("scripts.update_portable.write_artifact_requirement_files", return_value=(root / "target.txt", root / "rollback.txt")), \
+                 patch("scripts.update_portable.build_pip_download_command", side_effect=[["python", "download-target"], ["python", "download-rollback"]]), \
+                 patch("scripts.update_portable.verify_install_artifacts", return_value=target_artifacts) as verify_target, \
+                 patch("scripts.update_portable.verify_rollback_artifacts", return_value=rollback_artifacts) as verify_rollback, \
+                 patch("scripts.update_portable._installed_versions", return_value={"sample-package": "1.0"}), \
+                 patch("scripts.update_portable.verify_installed_versions", return_value=[]), \
+                 patch("scripts.update_portable.run_transaction") as run_transaction, \
+                 patch("scripts.update_portable.build_source_update_operations") as source_operations, \
+                 patch("scripts.update_portable.prepare_source_update") as mutating_prepare, \
+                 patch("scripts.update_portable.DependencyTransactionAdapter.install") as dependency_install:
+                from scripts.update_portable import _prepare_and_run_update
+                _prepare_and_run_update(
+                    portable, python, comfyui, "0.51.0", manifest_path,
+                    manifest, state, baseline, preflight_only=True,
+                )
+
+            verify_target.assert_called_once()
+            verify_rollback.assert_called_once()
+            run_transaction.assert_not_called()
+            source_operations.assert_not_called()
+            mutating_prepare.assert_not_called()
+            dependency_install.assert_not_called()
+            self.assertEqual(
+                [label for _, label in commands],
+                [
+                    "Resolve target ComfyUI dependencies (dry-run)",
+                    "Download target dependency wheels",
+                    "Download exact rollback dependency wheels",
+                ],
+            )
+            reports = list(state.glob("transactions/*/preflight-report.json"))
+            self.assertEqual(len(reports), 1)
+            report = __import__("json").loads(reports[0].read_text(encoding="utf-8"))
+            self.assertEqual(report["result"], "ready")
+            self.assertEqual(report["mode"], "preflight-only")
+            self.assertEqual(report["target_wheels_verified"], 1)
+            self.assertEqual(report["rollback_wheels_verified"], 1)
+            self.assertEqual(report["rollback_blockers"], [])
+            self.assertIn("No source checkout", report["note"])
+            self.assertTrue(reports[0].read_bytes().endswith(b"\\n"))
+
     def test_baseline_candidate_preserves_existing_records_and_replaces_updated_package(self):
         old = {
             "schema_version": 1,
