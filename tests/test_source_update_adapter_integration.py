@@ -78,6 +78,7 @@ class SourceUpdateAdapterIntegrationTests(unittest.TestCase):
         self.repo.index.remove("user_data/config.json")
         self.repo.index.add("comfyui_version.py")
         self.repo.index.add("tracked.txt")
+        self.repo.index.add("requirements.txt")
         self.repo.index.write()
         target_tree = self.repo.index.write_tree()
         self.target = self.repo.create_commit(
