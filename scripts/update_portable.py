@@ -244,6 +244,66 @@ def _build_baseline_commit(
     }
 
 
+def _transaction_child_path(value: object, transaction_dir: Path, label: str) -> Path:
+    """Resolve a journaled path and refuse paths outside its transaction directory."""
+    if not isinstance(value, str) or not value:
+        raise RuntimeError(f"Transaction journal has no valid {label} path.")
+    candidate = Path(value)
+    if not candidate.is_absolute() or ".." in candidate.parts:
+        raise RuntimeError(f"Transaction journal has an unsafe {label} path.")
+    try:
+        resolved = candidate.resolve(strict=False)
+        parent = transaction_dir.resolve(strict=True)
+        resolved.relative_to(parent)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise RuntimeError(
+            f"Transaction journal {label} path escapes its transaction directory."
+        ) from exc
+    return resolved
+
+
+def _validate_recovery_artifact_inputs(
+    journal: dict,
+    info: dict,
+    transaction_dir: Path,
+) -> tuple[Path, Path]:
+    """Bind rollback files to the journal plan and the transaction's own directory."""
+    requirements_path = _transaction_child_path(
+        info.get("rollback_requirements_file"), transaction_dir,
+        "rollback requirements file",
+    )
+    artifact_dir = _transaction_child_path(
+        info.get("rollback_artifact_dir"), transaction_dir,
+        "rollback artifact directory",
+    )
+    if not requirements_path.is_file() or not artifact_dir.is_dir():
+        raise RuntimeError("Transaction rollback requirements or wheel directory is missing.")
+
+    expected_lines = []
+    for item in journal.get("install", []):
+        previous = item.get("previous_version")
+        if previous is None:
+            continue
+        digest = item.get("previous_artifact_sha256")
+        if not isinstance(digest, str):
+            raise RuntimeError(
+                f"Transaction journal is missing the original wheel hash for {item['name']}."
+            )
+        expected_lines.append(
+            f"{item['name']}=={previous} --hash=sha256:{digest}"
+        )
+    expected_text = "".join(line + "\\n" for line in sorted(expected_lines))
+    try:
+        actual_text = requirements_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise RuntimeError("Cannot read the transaction rollback requirements file.") from exc
+    if actual_text != expected_text:
+        raise RuntimeError(
+            "Rollback requirements file does not match the immutable transaction journal."
+        )
+    return requirements_path, artifact_dir
+
+
 def _recover_pending_transactions(
     state_dir: Path,
     portable_root: Path,
@@ -271,8 +331,10 @@ def _recover_pending_transactions(
             )
 
         plan = journal
-        rollback_requirements = Path(info["rollback_requirements_file"])
-        rollback_dir = Path(info["rollback_artifact_dir"])
+        transaction_dir = journal_path.parent
+        rollback_requirements, rollback_dir = _validate_recovery_artifact_inputs(
+            journal, info, transaction_dir
+        )
         verified_rollback = verify_rollback_artifacts(
             plan["rollback_requirements"],
             rollback_dir,
