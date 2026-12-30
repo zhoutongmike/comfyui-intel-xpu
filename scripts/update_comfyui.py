@@ -368,14 +368,13 @@ def classify_network_url(value: str) -> str:
 def redact_url_credentials(message: str) -> str:
     """Remove URL user-info, query values, and fragments from error text."""
     redacted = re.sub(
-        r"(?i)(https?://)[^/\\s@]+@",
+        r"(?i)(https?://)[^/\s@]+@",
         r"\1[REDACTED]@",
         message,
     )
-    redacted = re.sub(r"([?])[^#\\s]*", r"\1[REDACTED]", redacted)
-    redacted = re.sub(r"(#)[^\\s]*", r"\1[REDACTED]", redacted)
+    redacted = re.sub(r"([?])[^#\s]*", r"\1[REDACTED]", redacted)
+    redacted = re.sub(r"(#)[^\s]*", r"\1[REDACTED]", redacted)
     return redacted
-
 
 def obtain_release_tag(
     repo: pygit2.Repository,
