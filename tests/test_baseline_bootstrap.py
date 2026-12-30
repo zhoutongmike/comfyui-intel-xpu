@@ -7,9 +7,7 @@ import io
 import tempfile
 import unittest
 import zipfile
-from email.parser import Parser
 from pathlib import Path
-from types import SimpleNamespace
 
 from scripts.baseline_bootstrap import certify_wheel_directory, verify_wheel_matches_distribution
 
@@ -127,8 +125,52 @@ class BaselineBootstrapTests(unittest.TestCase):
                 encoding="utf-8",
             )
             with self.assertRaisesRegex(RuntimeError, "Refusing to replace"):
-                certify_wheel_directory(wheel_dir, baseline, bundle_version="0.1.0", distributions=[FakeDistribution(site)])
+                certify_wheel_directory(wheel_dir, baseline, bundle_version="0.1.0", distributions=[FakeDistribution(site)], required_names={"demo-pkg"})
             self.assertIn('"version":"9.0"', baseline.read_text(encoding="utf-8").replace(" ", ""))
+
+    def test_rejects_wheel_filename_version_mismatch(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            wheel_dir, site = root / "wheels", root / "site"
+            wheel_dir.mkdir(); site.mkdir()
+            wheel, _ = make_wheel(wheel_dir, version="2.0.0")
+            with self.assertRaisesRegex(RuntimeError, "version mismatch"):
+                verify_wheel_matches_distribution(wheel, FakeDistribution(site, version="1.0.0"))
+
+    def test_rejects_windows_path_separators_and_traversal(self):
+        from scripts.baseline_bootstrap import _safe_member_path
+        for raw in (r"pkg\\module.py", "../outside.py", "C:/outside.py", "/rooted.py", "pkg//module.py"):
+            with self.subTest(raw=raw):
+                with self.assertRaises(RuntimeError):
+                    _safe_member_path(raw)
+
+    def test_rejects_unrecorded_archive_members(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            wheel_dir, site = root / "wheels", root / "site"
+            wheel_dir.mkdir(); site.mkdir()
+            wheel, members = make_wheel(wheel_dir)
+            with zipfile.ZipFile(wheel, "a") as archive:
+                archive.writestr("extra/untracked.txt", b"untracked")
+            for name, content in members.items():
+                path = site / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
+            with self.assertRaisesRegex(RuntimeError, "unrecorded members"):
+                verify_wheel_matches_distribution(wheel, FakeDistribution(site))
+
+    def test_certification_requires_exact_six_package_set_by_default(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            wheel_dir = root / "wheels"
+            wheel_dir.mkdir()
+            make_wheel(wheel_dir)
+            with self.assertRaisesRegex(RuntimeError, "exactly match required"):
+                certify_wheel_directory(
+                    wheel_dir, root / "baseline.json", bundle_version="0.1.0",
+                    distributions=[FakeDistribution(root / "site")],
+                )
+            self.assertFalse((root / "baseline.json").exists())
 
 
 if __name__ == "__main__":
