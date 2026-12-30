@@ -288,12 +288,12 @@ class DependencyTransactionAdapterArtifactTests(unittest.TestCase):
             with zipfile.ZipFile(wheel_path, "w") as wheel:
                 wheel.writestr(
                     "demo_pkg-1.2.dist-info/METADATA",
-                    "Name: demo-pkg\\nVersion: 1.2\\n",
+                    "Name: demo-pkg\nVersion: 1.2\n",
                 )
                 wheel.writestr(
                     "demo_pkg-1.2.dist-info/WHEEL",
-                    "Wheel-Version: 1.0\\nGenerator: updater-test\\n"
-                    "Root-Is-Purelib: true\\nTag: py3-none-any\\n",
+                    "Wheel-Version: 1.0\nGenerator: updater-test\n"
+                    "Root-Is-Purelib: true\nTag: py3-none-any\n",
                 )
             digest = hashlib.sha256(wheel_path.read_bytes()).hexdigest()
             calls = []
