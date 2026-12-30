@@ -281,6 +281,33 @@ class DependencyTransactionAdapterArtifactTests(unittest.TestCase):
             self.assertEqual(calls, [])
 
 
+    def test_wheel_metadata_missing_metadata_version_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            wheel_path = root / "demo_pkg-1.2-py3-none-any.whl"
+            with zipfile.ZipFile(wheel_path, "w") as wheel:
+                wheel.writestr(
+                    "demo_pkg-1.2.dist-info/METADATA",
+                    "Name: demo-pkg\\nVersion: 1.2\\n",
+                )
+                wheel.writestr(
+                    "demo_pkg-1.2.dist-info/WHEEL",
+                    "Wheel-Version: 1.0\\nGenerator: updater-test\\n"
+                    "Root-Is-Purelib: true\\nTag: py3-none-any\\n",
+                )
+            digest = hashlib.sha256(wheel_path.read_bytes()).hexdigest()
+            calls = []
+            adapter = DependencyTransactionAdapter(
+                python_exe=Path(sys.executable),
+                artifact_dir=root,
+                command_runner=lambda command: calls.append(command),
+            )
+
+            with self.assertRaisesRegex(RuntimeError, "METADATA"):
+                adapter.install(install_plan(wheel_path, digest))
+            self.assertEqual(calls, [])
+
+
     def test_wheel_metadata_missing_version_is_rejected(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
