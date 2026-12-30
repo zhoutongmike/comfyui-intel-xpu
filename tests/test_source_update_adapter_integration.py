@@ -13,6 +13,7 @@ from scripts.update_transaction import load_transaction_journal
 from scripts.source_update_adapter import (
     SOURCE_METADATA_SCHEMA_VERSION,
     build_source_update_operations,
+    prepare_source_update_read_only,
 )
 
 
@@ -38,6 +39,9 @@ class SourceUpdateAdapterIntegrationTests(unittest.TestCase):
         )
         (self.comfyui_dir / "tracked.txt").write_text(
             "old source\n", encoding="utf-8"
+        )
+        (self.comfyui_dir / "requirements.txt").write_text(
+            "requests==2.31.0\n", encoding="utf-8"
         )
         user_data = self.comfyui_dir / "user_data"
         user_data.mkdir()
@@ -66,6 +70,9 @@ class SourceUpdateAdapterIntegrationTests(unittest.TestCase):
         )
         (self.comfyui_dir / "tracked.txt").write_text(
             "target source\n", encoding="utf-8"
+        )
+        (self.comfyui_dir / "requirements.txt").write_text(
+            "requests==2.32.0\n", encoding="utf-8"
         )
         (user_data / "config.json").unlink()
         self.repo.index.remove("user_data/config.json")
@@ -364,6 +371,28 @@ class SourceUpdateAdapterIntegrationTests(unittest.TestCase):
         self.assertEqual(result, "rolled_back")
         self.assertEqual(load_transaction_journal(journal_path)["phase"], "rolled_back")
         self.assert_revision_is_clean(self.repo[self.old])
+
+    def test_read_only_preflight_fetches_release_without_mutating_user_repository(self):
+        bare_path = self.root / "remote.git"
+        bare = pygit2.init_repository(str(bare_path), bare=True)
+        self.repo.create_reference("refs/tags/v0.50.0", self.target)
+        remote = self.repo.remotes.create("origin", str(bare_path))
+        remote.push(["refs/heads/main:refs/heads/main", "refs/tags/v0.50.0:refs/tags/v0.50.0"])
+        before_head = self.repo.head.target
+        before_refs = sorted((name, str(ref.target)) for name, ref in self.repo.references.items())
+        scratch = self.root / "updater-state" / "isolated-git"
+        with patch("scripts.source_update_adapter.updater.ensure_official_repository", return_value=remote):
+            record, requirements = prepare_source_update_read_only(
+                self.root, "0.50.0", scratch
+            )
+        self.assertEqual(record["old_commit"], str(self.old))
+        self.assertEqual(record["target_commit"], str(self.target))
+        self.assertEqual(requirements, "requests==2.32.0\n")
+        self.assertEqual(self.repo.head.target, before_head)
+        after_refs = sorted((name, str(ref.target)) for name, ref in self.repo.references.items())
+        self.assertEqual(after_refs, before_refs)
+        self.assertFalse(scratch.exists())
+        self.assertEqual(self.repo.status(), {})
 
     def test_source_update_and_rollback_refuse_unexpected_head(self):
         unexpected = self.repo.create_commit(
