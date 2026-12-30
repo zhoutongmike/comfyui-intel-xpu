@@ -149,7 +149,7 @@ def verify_wheel_matches_distribution(
             if not separator or algorithm != "sha256":
                 raise RuntimeError(f"Wheel RECORD uses unsupported hash for {raw_path}")
             try:
-                expected_digest = base64.urlsafe_b64decode(encoded_digest + "=" * (-len(encoded_digest) % 4)).hex()
+                expected_digest = base64.b64decode(encoded_digest + "=" * (-len(encoded_digest) % 4), altchars=b"-_", validate=True).hex()
                 expected_size = int(size_field)
             except (ValueError, TypeError) as exc:
                 raise RuntimeError(f"Wheel RECORD has invalid hash/size for {raw_path}") from exc
