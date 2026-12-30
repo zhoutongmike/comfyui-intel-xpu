@@ -380,7 +380,7 @@ class SourceUpdateAdapterIntegrationTests(unittest.TestCase):
         remote = self.repo.remotes.create("preflight-test-origin", str(bare_path))
         remote.push(["refs/heads/main:refs/heads/main", "refs/tags/v0.50.0:refs/tags/v0.50.0"])
         before_head = self.repo.head.target
-        before_refs = sorted((name, str(ref.target)) for name, ref in self.repo.references.items())
+        before_refs = sorted((name, str(self.repo.lookup_reference(name).target)) for name in self.repo.references)
         scratch = self.root / "updater-state" / "isolated-git"
         with patch("scripts.source_update_adapter.updater.ensure_official_repository", return_value=remote):
             record, requirements = prepare_source_update_read_only(
@@ -390,7 +390,7 @@ class SourceUpdateAdapterIntegrationTests(unittest.TestCase):
         self.assertEqual(record["target_commit"], str(self.target))
         self.assertEqual(requirements, "requests==2.32.0\n")
         self.assertEqual(self.repo.head.target, before_head)
-        after_refs = sorted((name, str(ref.target)) for name, ref in self.repo.references.items())
+        after_refs = sorted((name, str(self.repo.lookup_reference(name).target)) for name in self.repo.references)
         self.assertEqual(after_refs, before_refs)
         self.assertFalse(scratch.exists())
         self.assertEqual(self.repo.status(), {})
