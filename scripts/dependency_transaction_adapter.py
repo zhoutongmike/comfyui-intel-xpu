@@ -22,6 +22,7 @@ from scripts.transaction_preparation import build_pip_install_command
 
 
 _SHA256_RE = re.compile(r"[0-9a-fA-F]{64}")
+_METADATA_VERSION_RE = re.compile(r"[0-9]+\.[0-9]+")
 
 
 class DependencyTransactionAdapter:
@@ -108,8 +109,24 @@ class DependencyTransactionAdapter:
                 f"Wheel METADATA validation failed for {name}: invalid wheel archive."
             ) from exc
 
-        actual_name = metadata.get("Name")
-        actual_version = metadata.get("Version")
+        metadata_version_values = metadata.get_all("Metadata-Version", [])
+        name_values = metadata.get_all("Name", [])
+        version_values = metadata.get_all("Version", [])
+        if (
+            metadata.defects
+            or len(metadata_version_values) != 1
+            or not isinstance(metadata_version_values[0], str)
+            or not _METADATA_VERSION_RE.fullmatch(metadata_version_values[0])
+            or len(name_values) != 1
+            or len(version_values) != 1
+        ):
+            raise RuntimeError(
+                f"Wheel METADATA validation failed for {name}: "
+                "missing, duplicated, or malformed required headers."
+            )
+
+        actual_name = name_values[0]
+        actual_version = version_values[0]
         try:
             identity_matches = (
                 isinstance(actual_name, str)
