@@ -1,0 +1,520 @@
+"""Production orchestration for a transactional ComfyUI Portable update.
+
+The updater stages and verifies every target and rollback wheel before it lets
+the transaction coordinator modify the ComfyUI worktree or Python environment.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import platform
+import subprocess
+import sys
+from datetime import datetime, timezone
+from importlib import metadata
+from pathlib import Path
+
+import pygit2
+from pip._vendor.packaging.utils import canonicalize_name
+
+from scripts.dependency_transaction_adapter import DependencyTransactionAdapter
+from scripts.dependency_update import (
+    load_runtime_manifest,
+    verify_installed_versions,
+    write_requirement_plan,
+)
+from scripts.installed_artifacts import collect_installed_artifacts, load_managed_artifact_baseline
+from scripts.managed_baseline import (
+    build_managed_artifact_baseline,
+    managed_baseline_digest,
+    read_managed_artifact_baseline_payload,
+)
+from scripts.source_update_adapter import (
+    build_source_update_operations,
+    prepare_source_update,
+)
+from scripts.transaction_coordinator import recover_transaction, run_transaction
+from scripts.transaction_preparation import (
+    build_pip_download_command,
+    build_pip_dry_run_command,
+    build_rollback_commands,
+    write_artifact_requirement_files,
+)
+from scripts.update_transaction import (
+    build_transaction_plan_from_environment,
+    load_transaction_journal,
+    verify_install_artifacts,
+    verify_rollback_artifacts,
+)
+
+
+def _run_command(command: list[str], *, label: str) -> subprocess.CompletedProcess:
+    """Run a child process and include its captured output in failures."""
+    print(f"\\n[{label}]")
+    print(" ".join(f'"{part}"' if " " in part else part for part in command))
+    result = subprocess.run(
+        command,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        check=False,
+    )
+    if result.stdout:
+        print(result.stdout, end="" if result.stdout.endswith("\\n") else "\\n")
+    if result.returncode:
+        raise RuntimeError(f"{label} failed with exit code {result.returncode}.")
+    return result
+
+
+def _portable_paths(portable_root: Path) -> tuple[Path, Path, Path]:
+    root = portable_root.expanduser().resolve()
+    python_exe = root / "python_embeded" / "python.exe"
+    comfyui_dir = root / "ComfyUI"
+    if not python_exe.is_file():
+        raise RuntimeError(f"ComfyUI Portable Python was not found: {python_exe}")
+    if not comfyui_dir.is_dir():
+        raise RuntimeError(f"ComfyUI directory was not found: {comfyui_dir}")
+    if sys.platform != "win32" or platform.machine().lower() not in {"amd64", "x86_64"}:
+        raise RuntimeError("The XPU Portable updater currently supports Windows x64 only.")
+    if sys.version_info[:2] != (3, 13):
+        raise RuntimeError(
+            f"Expected Portable Python 3.13, found {platform.python_version()}."
+        )
+    return root, python_exe, comfyui_dir
+
+
+def _target_requirements_text(comfyui_dir: Path, source_record: dict) -> str:
+    """Read requirements.txt from the fetched target commit, not the old worktree."""
+    repo = pygit2.Repository(str(comfyui_dir))
+    try:
+        commit = repo[pygit2.Oid(hex=source_record["target_commit"])].peel(pygit2.Commit)
+        blob = commit.tree["requirements.txt"]
+    except (KeyError, ValueError, TypeError) as exc:
+        raise RuntimeError(
+            "The target ComfyUI commit does not contain a root requirements.txt."
+        ) from exc
+    try:
+        return blob.data.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise RuntimeError("Target ComfyUI requirements.txt is not valid UTF-8.") from exc
+
+
+def _installed_versions() -> dict[str, str]:
+    versions: dict[str, str] = {}
+    for dist in metadata.distributions():
+        raw_name = dist.metadata.get("Name")
+        if not raw_name:
+            raise RuntimeError("An installed Python distribution has no Name metadata.")
+        name = canonicalize_name(raw_name)
+        if name in versions:
+            raise RuntimeError(f"Duplicate installed distribution metadata: {name}")
+        versions[name] = dist.version
+    return versions
+
+
+def _build_baseline_candidate(old_payload: dict | None, plan: dict, bundle_version: str) -> dict:
+    """Merge newly verified updater-installed wheels into the existing baseline."""
+    artifacts = {
+        item["name"]: dict(item)
+        for item in (old_payload or {}).get("artifacts", [])
+    }
+    for item in plan.get("install", []):
+        artifacts[item["name"]] = {
+            "name": item["name"],
+            "version": item["version"],
+            "filename": item["artifact_filename"],
+            "url": item["artifact_url"],
+            "sha256": item["artifact_sha256"],
+        }
+    return build_managed_artifact_baseline(
+        list(artifacts.values()),
+        bundle_version=bundle_version,
+    )
+
+
+def _expected_rollback_hashes(plan: dict) -> dict[str, str]:
+    return {
+        item["name"]: item["previous_artifact_sha256"]
+        for item in plan.get("install", [])
+        if item.get("previous_version") is not None
+        and item.get("previous_artifact_sha256") is not None
+    }
+
+
+def _verify_dependency_state(
+    plan: dict,
+    manifest: dict,
+    *,
+    expect_old: bool = False,
+) -> None:
+    current = _installed_versions()
+    protected_errors = verify_installed_versions(manifest, current)
+    if protected_errors:
+        raise RuntimeError(
+            "Protected XPU runtime verification failed: " + "; ".join(protected_errors)
+        )
+
+    for item in plan.get("install", []):
+        name = item["name"]
+        expected = item["previous_version"] if expect_old else item["version"]
+        actual = current.get(name)
+        if expected is None:
+            if actual is not None:
+                raise RuntimeError(
+                    f"Rollback verification failed: newly introduced package {name} "
+                    f"remains installed at {actual}."
+                )
+        elif actual != expected:
+            stage = "rollback" if expect_old else "post-install"
+            raise RuntimeError(
+                f"{stage} verification failed for {name}: expected {expected}, found {actual}."
+            )
+
+
+def _rollback_callback(
+    python_exe: Path,
+    plan: dict,
+    rollback_requirements: Path,
+    rollback_dir: Path,
+    manifest: dict,
+):
+    """Build an idempotent dependency rollback callback from journaled paths."""
+    def rollback_dependencies() -> None:
+        current = _installed_versions()
+        new_to_remove = []
+        for name in sorted(plan.get("newly_introduced", [])):
+            actual = current.get(name)
+            if actual is None:
+                continue
+            expected_new = next(
+                item["version"] for item in plan["install"] if item["name"] == name
+            )
+            if actual != expected_new:
+                raise RuntimeError(
+                    f"Refusing to uninstall {name}: expected transaction version "
+                    f"{expected_new}, found {actual}."
+                )
+            new_to_remove.append(name)
+
+        commands = build_rollback_commands(
+            python_exe, plan, rollback_requirements, rollback_dir
+        )
+        if new_to_remove:
+            uninstall = next(
+                (command for command in commands if command[3] == "uninstall"),
+                None,
+            )
+            if uninstall is None:
+                raise RuntimeError("Rollback plan is missing the package-uninstall command.")
+            _run_command(uninstall, label="Remove newly introduced dependencies")
+
+        # Reinstalling a hash-verified wheel with --force-reinstall is safe to
+        # repeat after interruption; the command is deliberately idempotent.
+        restore = next(
+            (command for command in commands if command[3] == "install"),
+            None,
+        )
+        if restore is not None:
+            _run_command(restore, label="Restore exact previous dependency wheels")
+
+        _verify_dependency_state(plan, manifest, expect_old=True)
+        _run_command(
+            [str(python_exe), "-m", "pip", "check"],
+            label="Verify dependency consistency after rollback",
+        )
+
+    return rollback_dependencies
+
+
+def _build_baseline_commit(
+    baseline_path: Path,
+    old_payload: dict | None,
+    new_payload: dict,
+) -> dict:
+    return {
+        "path": str(baseline_path.resolve()),
+        "old_payload": old_payload,
+        "old_sha256": managed_baseline_digest(old_payload) if old_payload is not None else None,
+        "new_payload": new_payload,
+        "new_sha256": managed_baseline_digest(new_payload),
+    }
+
+
+def _recover_pending_transactions(
+    state_dir: Path,
+    portable_root: Path,
+    python_exe: Path,
+    manifest: dict,
+    baseline_path: Path,
+) -> None:
+    transaction_root = state_dir / "transactions"
+    if not transaction_root.exists():
+        return
+
+    for journal_path in sorted(transaction_root.glob("*/journal.json")):
+        journal = load_transaction_journal(journal_path)
+        if journal["phase"] in {"verified", "rolled_back"}:
+            continue
+        info = journal.get("metadata", {})
+        required = {
+            "source_update",
+            "rollback_requirements_file",
+            "rollback_artifact_dir",
+        }
+        if not required.issubset(info):
+            raise RuntimeError(
+                f"Cannot safely recover transaction with incomplete metadata: {journal_path}"
+            )
+
+        plan = journal
+        rollback_requirements = Path(info["rollback_requirements_file"])
+        rollback_dir = Path(info["rollback_artifact_dir"])
+        verified_rollback = verify_rollback_artifacts(
+            plan["rollback_requirements"],
+            rollback_dir,
+            _expected_rollback_hashes(plan),
+        )
+        source_ops = build_source_update_operations(
+            info["source_update"],
+            expected_portable_root=portable_root,
+        )
+        rollback_dependencies = _rollback_callback(
+            python_exe, plan, rollback_requirements, rollback_dir, manifest
+        )
+        print(f"Recovering interrupted transaction: {journal_path}")
+        outcome = recover_transaction(
+            journal_path,
+            rollback_dependencies=rollback_dependencies,
+            rollback_source=source_ops.rollback_source,
+            expected_baseline_path=baseline_path,
+        )
+        print(f"Recovery result: {outcome}")
+        if outcome == "verified":
+            raise RuntimeError(
+                "A previously interrupted update completed its baseline commit. "
+                "Review the recovered environment, then run the updater again if another update is needed."
+            )
+
+
+def _prepare_and_run_update(
+    portable_root: Path,
+    python_exe: Path,
+    comfyui_dir: Path,
+    target_version: str,
+    manifest_path: Path,
+    manifest: dict,
+    state_dir: Path,
+    baseline_path: Path,
+) -> None:
+    print(f"Current Portable Python: {python_exe}")
+    print(f"ComfyUI target release: v{target_version}")
+
+    old_payload = read_managed_artifact_baseline_payload(baseline_path)
+    managed_baseline = (
+        load_managed_artifact_baseline(baseline_path)
+        if old_payload is not None
+        else {}
+    )
+
+    source_record = prepare_source_update(portable_root, target_version)
+    print(
+        "Source preflight complete: "
+        f"v{source_record['old_version']} -> v{source_record['target_version']}"
+    )
+    requirements_text = _target_requirements_text(comfyui_dir, source_record)
+
+    transaction_id = (
+        datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        + f"-{source_record['target_version'].replace('.', '-')}"
+    )
+    transaction_dir = state_dir / "transactions" / transaction_id
+    staging_dir = transaction_dir / "staging"
+    target_dir = transaction_dir / "target-wheels"
+    rollback_dir = transaction_dir / "rollback-wheels"
+    report_path = transaction_dir / "pip-install-report.json"
+    transaction_dir.mkdir(parents=True, exist_ok=False)
+
+    filtered_requirements, constraints_file, removed = write_requirement_plan(
+        requirements_text,
+        manifest_path,
+        staging_dir,
+    )
+    if removed:
+        print("Protected requirements omitted from upstream plan: " + ", ".join(removed))
+
+    dry_run = build_pip_dry_run_command(
+        python_exe, filtered_requirements, constraints_file, report_path
+    )
+    _run_command(dry_run, label="Resolve target ComfyUI dependencies (dry-run)")
+    try:
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"pip did not produce a valid install report: {report_path}") from exc
+
+    plan = build_transaction_plan_from_environment(
+        report,
+        managed_baseline=managed_baseline,
+    )
+    from scripts.transaction_preparation import validate_preparation_plan
+    validate_preparation_plan(plan, manifest)
+
+    target_requirements, rollback_requirements = write_artifact_requirement_files(
+        plan, manifest, staging_dir
+    )
+    target_dir.mkdir(parents=True, exist_ok=True)
+    rollback_dir.mkdir(parents=True, exist_ok=True)
+
+    if plan["install"]:
+        _run_command(
+            build_pip_download_command(python_exe, target_requirements, target_dir),
+            label="Download target dependency wheels",
+        )
+    verified_targets = verify_install_artifacts(plan, target_dir)
+    print(f"Verified target wheels: {len(verified_targets)}")
+
+    if plan["rollback_requirements"]:
+        _run_command(
+            build_pip_download_command(python_exe, rollback_requirements, rollback_dir),
+            label="Download exact rollback dependency wheels",
+        )
+    rollback_artifacts = verify_rollback_artifacts(
+        plan["rollback_requirements"],
+        rollback_dir,
+        _expected_rollback_hashes(plan),
+    )
+    print(f"Verified rollback wheels: {len(rollback_artifacts)}")
+
+    # Confirm that all pinned XPU components are still intact immediately
+    # before the transaction is allowed to mutate the source or environment.
+    installed_now = _installed_versions()
+    protected_errors = verify_installed_versions(manifest, installed_now)
+    if protected_errors:
+        raise RuntimeError(
+            "Protected XPU runtime changed during preparation: " + "; ".join(protected_errors)
+        )
+
+    source_ops = build_source_update_operations(
+        source_record,
+        expected_portable_root=portable_root,
+    )
+    dependency_adapter = DependencyTransactionAdapter(python_exe, target_dir)
+    rollback_callback = _rollback_callback(
+        python_exe, plan, rollback_requirements, rollback_dir, manifest
+    )
+
+    def dependency_install() -> None:
+        dependency_adapter.install(plan)
+
+    def verify() -> None:
+        source_ops.verify()
+        _verify_dependency_state(plan, manifest)
+        _run_command(
+            [str(python_exe), "-m", "pip", "check"],
+            label="Verify installed dependency consistency",
+        )
+
+    baseline_commit = None
+    if plan["install"]:
+        candidate = _build_baseline_candidate(
+            old_payload, plan, bundle_version="0.1.0"
+        )
+        baseline_commit = _build_baseline_commit(
+            baseline_path, old_payload, candidate
+        )
+
+    metadata_record = {
+        "source_update": source_record,
+        "portable_root": str(portable_root),
+        "target_version": target_version,
+        "manifest_path": str(manifest_path.resolve()),
+        "rollback_requirements_file": str(rollback_requirements.resolve()),
+        "rollback_artifact_dir": str(rollback_dir.resolve()),
+        "target_artifact_dir": str(target_dir.resolve()),
+    }
+
+    print(
+        f"Prepared transaction: {len(plan['install'])} package(s) to install, "
+        f"{len(plan['rollback_requirements'])} package(s) to restore on rollback."
+    )
+    outcome = run_transaction(
+        transaction_dir / "journal.json",
+        plan,
+        source_update=source_ops.source_update,
+        dependency_install=dependency_install,
+        verify=verify,
+        rollback_dependencies=rollback_callback,
+        rollback_source=source_ops.rollback_source,
+        rollback_artifacts=rollback_artifacts,
+        metadata=metadata_record,
+        baseline_commit=baseline_commit,
+        expected_baseline_path=baseline_path if baseline_commit else None,
+    )
+    print(f"Update transaction result: {outcome}")
+    print(f"Transaction journal: {transaction_dir / 'journal.json'}")
+    print(f"Rollback branch: {source_record['backup_branch']}")
+    if outcome != "verified":
+        raise RuntimeError(f"Update did not reach the verified state: {outcome}")
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Safely update ComfyUI Portable source and Python dependencies."
+    )
+    parser.add_argument("--portable-root", type=Path, required=True)
+    parser.add_argument("--version", required=True, help="Official ComfyUI release, e.g. 0.50.0")
+    parser.add_argument(
+        "--manifest",
+        type=Path,
+        default=Path(__file__).resolve().parents[1] / "compatibility" / "xpu-runtime.json",
+    )
+    parser.add_argument(
+        "--state-dir",
+        type=Path,
+        default=None,
+        help="Persistent updater state directory (defaults inside Portable root).",
+    )
+    return parser.parse_args()
+
+
+def run() -> int:
+    args = parse_args()
+    portable_root, python_exe, comfyui_dir = _portable_paths(args.portable_root)
+    manifest_path = args.manifest.expanduser().resolve()
+    manifest = load_runtime_manifest(manifest_path)
+    if manifest["target"]["architecture"] != "x86_64":
+        raise RuntimeError("The XPU runtime manifest does not target x86_64.")
+    if manifest["target"]["python_abi"] != "cp313":
+        raise RuntimeError("The XPU runtime manifest does not target CPython 3.13.")
+
+    state_dir = (
+        args.state_dir.expanduser().resolve()
+        if args.state_dir is not None
+        else portable_root / ".comfyui-intel-xpu-updater"
+    )
+    state_dir.mkdir(parents=True, exist_ok=True)
+    baseline_path = state_dir / "managed-artifact-baseline.json"
+
+    # The updater must never start a new transaction while an older one needs
+    # recovery. Recovery uses only journaled paths and exact recorded artifacts.
+    _recover_pending_transactions(
+        state_dir, portable_root, python_exe, manifest, baseline_path
+    )
+    _prepare_and_run_update(
+        portable_root,
+        python_exe,
+        comfyui_dir,
+        args.version,
+        manifest_path,
+        manifest,
+        state_dir,
+        baseline_path,
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(run())
+    except Exception as exc:
+        print(f"\\nUPDATE FAILED: {type(exc).__name__}: {exc}", file=sys.stderr)
+        raise SystemExit(1)
