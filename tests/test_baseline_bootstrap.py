@@ -203,7 +203,7 @@ class BaselineBootstrapTests(unittest.TestCase):
                 digest = base64.urlsafe_b64encode(hashlib.sha256(content).digest()).decode().rstrip("=")
                 rows.append((name, "sha256=" + digest, str(len(content))))
             buffer = io.StringIO(newline="")
-            csv.writer(buffer, lineterminator="\\n").writerows(rows)
+            csv.writer(buffer, lineterminator="\n").writerows(rows)
             with zipfile.ZipFile(wheel, "w") as archive:
                 for name, content in members.items():
                     archive.writestr(name, content)
