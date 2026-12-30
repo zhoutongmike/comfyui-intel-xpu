@@ -137,6 +137,104 @@ class PortableUpdaterOrchestrationTests(unittest.TestCase):
             self.assertIn("No source checkout", report["note"])
             self.assertTrue(reports[0].read_bytes().endswith(b"\n"))
 
+    def test_preflight_blocked_on_missing_original_rollback_provenance_without_side_effects(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            portable = root / "Portable"
+            comfyui = portable / "ComfyUI"
+            comfyui.mkdir(parents=True)
+            state = root / "state"
+            baseline = state / "managed-artifact-baseline.json"
+            python = portable / "python_embeded" / "python.exe"
+            manifest_path = root / "manifest.json"
+            source = {
+                "old_version": "0.50.0", "target_version": "0.51.0",
+                "old_commit": "a" * 40, "target_commit": "b" * 40,
+                "backup_branch": "backup_before_update",
+            }
+            manifest = {
+                "protected_distributions": [],
+                "torch": {"distribution": "torch", "version": "2.0"},
+            }
+            pip_report = {
+                "install": [{
+                    "metadata": {"name": "sample-package", "version": "2.0"},
+                    "download_info": {
+                        "url": "https://example.invalid/sample_package-2.0-py3-none-any.whl",
+                        "archive_info": {"hashes": {"sha256": "d" * 64}},
+                    },
+                }]
+            }
+            commands = []
+
+            def run_command(command, *, label):
+                commands.append((command, label))
+                if label == "Resolve target ComfyUI dependencies (dry-run)":
+                    transaction = next((state / "transactions").iterdir())
+                    (transaction / "pip-install-report.json").write_text(
+                        __import__("json").dumps(pip_report), encoding="utf-8"
+                    )
+
+            def write_requirements(_text, _manifest, staging):
+                staging.mkdir(parents=True, exist_ok=True)
+                return staging / "requirements.txt", staging / "constraints.txt", []
+
+            provenance_snapshot = {
+                "schema_version": 1,
+                "installed_versions": {"sample-package": "1.0"},
+                "installed_artifact_hashes": {},
+                "provenance": {
+                    "sample-package": {
+                        "version": "1.0",
+                        "status": "missing_direct_url",
+                        "source": None,
+                        "archive_sha256": None,
+                    }
+                },
+            }
+
+            with patch("scripts.update_portable.read_managed_artifact_baseline_payload", return_value=None), \\
+                 patch("scripts.update_portable.prepare_source_update_read_only", return_value=(source, "sample-package==2.0\\n")), \\
+                 patch("scripts.update_portable.write_requirement_plan", side_effect=write_requirements), \\
+                 patch("scripts.update_portable.build_pip_dry_run_command", return_value=["python", "pip", "--dry-run"]), \\
+                 patch("scripts.update_portable._run_command", side_effect=run_command), \\
+                 patch("scripts.update_transaction.collect_installed_artifacts", return_value=provenance_snapshot), \\
+                 patch("scripts.update_portable.build_pip_download_command") as download, \\
+                 patch("scripts.update_portable.verify_install_artifacts") as verify_target, \\
+                 patch("scripts.update_portable.verify_rollback_artifacts") as verify_rollback, \\
+                 patch("scripts.update_portable.run_transaction") as run_transaction, \\
+                 patch("scripts.update_portable.build_source_update_operations") as source_operations, \\
+                 patch("scripts.update_portable.prepare_source_update") as mutating_prepare, \\
+                 patch("scripts.update_portable.DependencyTransactionAdapter.install") as dependency_install:
+                from scripts.update_portable import _prepare_and_run_update
+                _prepare_and_run_update(
+                    portable, python, comfyui, "0.51.0", manifest_path,
+                    manifest, state, baseline, preflight_only=True,
+                )
+
+            self.assertEqual(
+                [label for _, label in commands],
+                ["Resolve target ComfyUI dependencies (dry-run)"],
+            )
+            download.assert_not_called()
+            verify_target.assert_not_called()
+            verify_rollback.assert_not_called()
+            run_transaction.assert_not_called()
+            source_operations.assert_not_called()
+            mutating_prepare.assert_not_called()
+            dependency_install.assert_not_called()
+
+            reports = list(state.glob("transactions/*/preflight-report.json"))
+            self.assertEqual(len(reports), 1)
+            report = __import__("json").loads(reports[0].read_text(encoding="utf-8"))
+            self.assertEqual(report["result"], "blocked")
+            self.assertEqual(report["mode"], "preflight-only")
+            self.assertEqual(report["rollback_blockers"], ["sample-package"])
+            self.assertEqual(report["target_wheels_verified"], 0)
+            self.assertEqual(report["rollback_wheels_verified"], 0)
+            self.assertIn("No source checkout", report["note"])
+            self.assertTrue(reports[0].read_bytes().endswith(b"\\n"))
+
     def test_baseline_candidate_preserves_existing_records_and_replaces_updated_package(self):
         old = {
             "schema_version": 1,
