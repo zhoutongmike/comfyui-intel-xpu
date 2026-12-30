@@ -160,6 +160,9 @@ def verify_wheel_matches_distribution(
                 raise RuntimeError(f"Installed file does not match wheel RECORD: {installed_path}")
             checked += 1
 
+        if record_path.as_posix() not in seen:
+            raise RuntimeError("Wheel RECORD does not contain its own empty self-entry.")
+
     if checked == 0:
         raise RuntimeError("Wheel RECORD contains no verifiable payload files.")
     return {
