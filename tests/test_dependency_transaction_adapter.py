@@ -148,13 +148,13 @@ class DependencyTransactionAdapterArtifactTests(unittest.TestCase):
             with zipfile.ZipFile(wheel_path, "w") as wheel:
                 wheel.writestr(
                     "demo_pkg-1.2.dist-info/METADATA",
-                    "Metadata-Version: 2.1\\nName: demo-pkg\\n"
-                    "Version: not-a-version\\n",
+                    "Metadata-Version: 2.1\nName: demo-pkg\n"
+                    "Version: not-a-version\n",
                 )
                 wheel.writestr(
                     "demo_pkg-1.2.dist-info/WHEEL",
-                    "Wheel-Version: 1.0\\nGenerator: updater-test\\n"
-                    "Root-Is-Purelib: true\\nTag: py3-none-any\\n",
+                    "Wheel-Version: 1.0\nGenerator: updater-test\n"
+                    "Root-Is-Purelib: true\nTag: py3-none-any\n",
                 )
             digest = hashlib.sha256(wheel_path.read_bytes()).hexdigest()
             calls = []
@@ -176,12 +176,12 @@ class DependencyTransactionAdapterArtifactTests(unittest.TestCase):
             with zipfile.ZipFile(wheel_path, "w") as wheel:
                 wheel.writestr(
                     "demo_pkg-1.2.dist-info/METADATA",
-                    "Metadata-Version: 2.1\\nName: demo-pkg\\n",
+                    "Metadata-Version: 2.1\nName: demo-pkg\n",
                 )
                 wheel.writestr(
                     "demo_pkg-1.2.dist-info/WHEEL",
-                    "Wheel-Version: 1.0\\nGenerator: updater-test\\n"
-                    "Root-Is-Purelib: true\\nTag: py3-none-any\\n",
+                    "Wheel-Version: 1.0\nGenerator: updater-test\n"
+                    "Root-Is-Purelib: true\nTag: py3-none-any\n",
                 )
             digest = hashlib.sha256(wheel_path.read_bytes()).hexdigest()
             calls = []
@@ -203,12 +203,12 @@ class DependencyTransactionAdapterArtifactTests(unittest.TestCase):
             with zipfile.ZipFile(wheel_path, "w") as wheel:
                 wheel.writestr(
                     "demo_pkg-1.2.dist-info/METADATA",
-                    "Metadata-Version: 2.1\\nVersion: 1.2\\n",
+                    "Metadata-Version: 2.1\nVersion: 1.2\n",
                 )
                 wheel.writestr(
                     "demo_pkg-1.2.dist-info/WHEEL",
-                    "Wheel-Version: 1.0\\nGenerator: updater-test\\n"
-                    "Root-Is-Purelib: true\\nTag: py3-none-any\\n",
+                    "Wheel-Version: 1.0\nGenerator: updater-test\n"
+                    "Root-Is-Purelib: true\nTag: py3-none-any\n",
                 )
             digest = hashlib.sha256(wheel_path.read_bytes()).hexdigest()
             calls = []
@@ -249,7 +249,7 @@ class DependencyTransactionAdapterArtifactTests(unittest.TestCase):
             with zipfile.ZipFile(wheel_path, "a") as wheel:
                 wheel.writestr(
                     "another-1.0.dist-info/METADATA",
-                    "Metadata-Version: 2.1\\nName: another\\nVersion: 1.0\\n",
+                    "Metadata-Version: 2.1\nName: another\nVersion: 1.0\n",
                 )
             digest = hashlib.sha256(wheel_path.read_bytes()).hexdigest()
             calls = []
