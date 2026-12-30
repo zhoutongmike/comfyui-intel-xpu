@@ -381,6 +381,8 @@ def _prepare_and_run_update(
     manifest: dict,
     state_dir: Path,
     baseline_path: Path,
+    *,
+    preflight_only: bool = False,
 ) -> None:
     print(f"Current Portable Python: {python_exe}")
     print(f"ComfyUI target release: v{target_version}")
@@ -432,6 +434,21 @@ def _prepare_and_run_update(
         managed_baseline=managed_baseline,
     )
     from scripts.transaction_preparation import validate_preparation_plan
+    if preflight_only and plan.get("rollback_blockers"):
+        report = {
+            "schema_version": 1, "mode": "preflight-only", "result": "blocked",
+            "source": {"current_version": source_record["old_version"], "target_version": source_record["target_version"], "current_commit": source_record["old_commit"], "target_commit": source_record["target_commit"]},
+            "installed_versions": plan.get("installed_versions", {}),
+            "planned_install": plan.get("install", []),
+            "rollback_blockers": sorted(plan["rollback_blockers"]),
+            "target_wheels_verified": 0, "rollback_wheels_verified": 0,
+            "note": "No source checkout or Python package installation was performed.",
+        }
+        report_path = transaction_dir / "preflight-report.json"
+        report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\\n", encoding="utf-8")
+        print("Preflight blocked by missing exact rollback provenance: " + ", ".join(report["rollback_blockers"]))
+        print(f"Preflight report: {report_path}")
+        return
     validate_preparation_plan(plan, manifest)
 
     target_requirements, rollback_requirements = write_artifact_requirement_files(
@@ -468,6 +485,22 @@ def _prepare_and_run_update(
         raise RuntimeError(
             "Protected XPU runtime changed during preparation: " + "; ".join(protected_errors)
         )
+
+    if preflight_only:
+        report = {
+            "schema_version": 1, "mode": "preflight-only", "result": "ready",
+            "source": {"current_version": source_record["old_version"], "target_version": source_record["target_version"], "current_commit": source_record["old_commit"], "target_commit": source_record["target_commit"]},
+            "installed_versions": plan.get("installed_versions", {}),
+            "planned_install": plan.get("install", []), "rollback_blockers": [],
+            "target_wheels_verified": len(verified_targets),
+            "rollback_wheels_verified": len(rollback_artifacts),
+            "note": "No source checkout or Python package installation was performed.",
+        }
+        report_path = transaction_dir / "preflight-report.json"
+        report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\\n", encoding="utf-8")
+        print("Preflight result: READY")
+        print(f"Preflight report: {report_path}")
+        return
 
     source_ops = build_source_update_operations(
         source_record,
@@ -538,6 +571,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--portable-root", type=Path, required=True)
     parser.add_argument("--version", required=True, help="Official ComfyUI release, e.g. 0.50.0")
+    parser.add_argument("--preflight-only", action="store_true", help="Resolve and verify update/rollback artifacts without changing source or installed packages.")
     parser.add_argument(
         "--manifest",
         type=Path,
@@ -572,9 +606,10 @@ def run() -> int:
 
     # The updater must never start a new transaction while an older one needs
     # recovery. Recovery uses only journaled paths and exact recorded artifacts.
-    _recover_pending_transactions(
-        state_dir, portable_root, python_exe, manifest, baseline_path
-    )
+    if not args.preflight_only:
+        _recover_pending_transactions(
+            state_dir, portable_root, python_exe, manifest, baseline_path
+        )
     _prepare_and_run_update(
         portable_root,
         python_exe,
@@ -584,6 +619,7 @@ def run() -> int:
         manifest,
         state_dir,
         baseline_path,
+        preflight_only=args.preflight_only,
     )
     return 0
 
