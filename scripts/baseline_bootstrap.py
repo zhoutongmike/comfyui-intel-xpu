@@ -27,6 +27,14 @@ from scripts.managed_baseline import (
 
 _SHA256_RE = re.compile(r"[0-9a-f]{64}")
 _HASH_CHUNK = 1024 * 1024
+_REQUIRED_DISTRIBUTIONS = frozenset({
+    "comfyui-embedded-docs",
+    "comfyui-frontend-package",
+    "comfyui-workflow-templates",
+    "comfyui-workflow-templates-core",
+    "comfyui-workflow-templates-json",
+    "comfyui-workflow-templates-media-assets-03",
+})
 
 
 def _sha256_file(path: Path) -> str:
@@ -38,12 +46,16 @@ def _sha256_file(path: Path) -> str:
 
 
 def _safe_member_path(raw: str) -> PurePosixPath:
-    if not raw or "\\\\" in raw or raw.startswith("/"):
+    # Wheel paths are POSIX paths even on Windows. Reject Windows separators,
+    # drive/UNC forms, NULs, and traversal before PurePosixPath normalizes them.
+    parts = raw.split("/")
+    if (
+        not raw or "\\" in raw or raw.startswith("/") or "\x00" in raw
+        or any(part in {"", ".", ".."} for part in parts)
+        or ":" in parts[0]
+    ):
         raise RuntimeError(f"Unsafe wheel RECORD path: {raw!r}")
-    path = PurePosixPath(raw)
-    if any(part in {"", ".", ".."} for part in path.parts) or ":" in path.parts[0]:
-        raise RuntimeError(f"Unsafe wheel RECORD path: {raw!r}")
-    return path
+    return PurePosixPath(*parts)
 
 
 def _installed_relative_path(member: PurePosixPath, wheel_data: str) -> PurePosixPath:
@@ -95,6 +107,10 @@ def verify_wheel_matches_distribution(
         names = archive.namelist()
         if len(names) != len(set(names)):
             raise RuntimeError(f"Wheel contains duplicate ZIP members: {wheel_path.name}")
+        for info in archive.infolist():
+            mode = (info.external_attr >> 16) & 0o170000
+            if mode == 0o120000:
+                raise RuntimeError(f"Wheel contains a symbolic link: {info.filename}")
         metadata_files = [name for name in names if name.endswith(".dist-info/METADATA")]
         if len(metadata_files) != 1:
             raise RuntimeError(f"Wheel must contain exactly one dist-info/METADATA: {wheel_path.name}")
@@ -162,6 +178,14 @@ def verify_wheel_matches_distribution(
 
         if record_path.as_posix() not in seen:
             raise RuntimeError("Wheel RECORD does not contain its own empty self-entry.")
+        unrecorded = {
+            name for name in names
+            if not name.endswith("/")
+            and name not in seen
+            and not name.endswith((".dist-info/RECORD.jws", ".dist-info/RECORD.p7s"))
+        }
+        if unrecorded:
+            raise RuntimeError(f"Wheel contains unrecorded members: {sorted(unrecorded)!r}")
 
     if checked == 0:
         raise RuntimeError("Wheel RECORD contains no verifiable payload files.")
@@ -181,6 +205,7 @@ def certify_wheel_directory(
     *,
     bundle_version: str,
     distributions=None,
+    required_names=_REQUIRED_DISTRIBUTIONS,
 ) -> dict:
     """Verify all supplied wheels, then atomically merge them into the baseline."""
     wheel_dir = wheel_dir.expanduser().resolve()
@@ -200,6 +225,20 @@ def certify_wheel_directory(
     wheels = sorted(wheel_dir.glob("*.whl"))
     if not wheels:
         raise RuntimeError(f"No wheel files found in {wheel_dir}")
+    required = {canonicalize_name(name) for name in required_names}
+    supplied = set()
+    for wheel in wheels:
+        try:
+            wheel_name, _version, _build, _tags = parse_wheel_filename(wheel.name)
+        except Exception as exc:
+            raise RuntimeError(f"Invalid wheel filename: {wheel.name}") from exc
+        supplied.add(canonicalize_name(str(wheel_name)))
+    if supplied != required:
+        missing = sorted(required - supplied)
+        unexpected = sorted(supplied - required)
+        raise RuntimeError(
+            f"Wheel set must exactly match required distributions; missing={missing}, unexpected={unexpected}"
+        )
     candidates = []
     seen_names = set()
     for wheel in wheels:
