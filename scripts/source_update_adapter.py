@@ -255,14 +255,15 @@ def prepare_source_update_read_only(
         }
         return validate_source_update_metadata(metadata), requirements_text
     finally:
-        # libgit2 keeps pack/index files open while Repository, Remote, Commit,
-        # or Blob wrappers remain alive. Windows refuses to unlink those files.
+        # Keep the isolated object database inside the updater state directory.
+        # Windows/libgit2 may retain pack-index handles beyond Python wrapper
+        # destruction; deleting it here is unreliable. The caller uses a unique
+        # scratch path, so this cache cannot affect the user's ComfyUI repository.
         requirements_blob = None
         target_commit = None
         isolated_remote = None
         isolated = None
         gc.collect()
-        shutil.rmtree(scratch, ignore_errors=False)
 
 
 def _open_repository(
