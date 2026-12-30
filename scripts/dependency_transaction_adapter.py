@@ -15,7 +15,7 @@ from email.parser import BytesParser
 from pathlib import Path
 from typing import Callable
 
-from pip._vendor.packaging.utils import canonicalize_name
+from pip._vendor.packaging.utils import canonicalize_name, parse_wheel_filename
 from pip._vendor.packaging.version import Version
 
 from scripts.transaction_preparation import build_pip_install_command
@@ -60,6 +60,20 @@ class DependencyTransactionAdapter:
             or not filename.lower().endswith(".whl")
         ):
             raise RuntimeError(f"Unsafe staged wheel filename: {filename!r}")
+        try:
+            filename_name, filename_version, _, _ = parse_wheel_filename(filename)
+            filename_identity_matches = (
+                canonicalize_name(filename_name) == canonicalize_name(name)
+                and Version(filename_version) == Version(version)
+            )
+        except (TypeError, ValueError):
+            filename_identity_matches = False
+
+        if not filename_identity_matches:
+            raise RuntimeError(
+                f"Wheel filename identity mismatch for {name}=={version}: {filename}"
+            )
+
         if not isinstance(expected_digest, str) or not _SHA256_RE.fullmatch(expected_digest):
             raise RuntimeError(f"Invalid expected SHA256 for {name}.")
 
