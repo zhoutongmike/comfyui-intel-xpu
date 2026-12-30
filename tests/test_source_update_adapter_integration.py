@@ -392,7 +392,8 @@ class SourceUpdateAdapterIntegrationTests(unittest.TestCase):
         self.assertEqual(self.repo.head.target, before_head)
         after_refs = sorted((name, str(self.repo.lookup_reference(name).target)) for name in self.repo.references)
         self.assertEqual(after_refs, before_refs)
-        self.assertFalse(scratch.exists())
+        self.assertTrue(scratch.is_dir())
+        self.assertTrue((scratch / "objects.git").is_dir())
         self.assertEqual(self.repo.status(), {})
 
     def test_source_update_and_rollback_refuse_unexpected_head(self):
