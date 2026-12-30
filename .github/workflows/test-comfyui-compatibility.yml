@@ -6,6 +6,8 @@ on:
       - feature/comfyui-updater-prototype
     paths:
       - "scripts/comfyui_compatibility.py"
+      - "scripts/check_comfyui_compatibility.py"
+      - "tests/test_check_comfyui_compatibility.py"
       - "compatibility/comfyui-version.json"
       - "tests/test_comfyui_compatibility.py"
       - ".github/workflows/test-comfyui-compatibility.yml"
@@ -45,4 +47,6 @@ jobs:
         run: |
           python --version
           python -m unittest discover -s tests -p "test_comfyui_compatibility.py" -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p "test_check_comfyui_compatibility.py" -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
