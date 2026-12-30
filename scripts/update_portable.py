@@ -506,7 +506,7 @@ def _prepare_and_run_update(
             "note": "No source checkout or Python package installation was performed.",
         }
         report_path = transaction_dir / "preflight-report.json"
-        report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\\n", encoding="utf-8")
+        report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         print("Preflight result: READY")
         print(f"Preflight report: {report_path}")
         return
