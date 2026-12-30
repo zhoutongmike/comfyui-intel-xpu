@@ -9,11 +9,13 @@ on:
       - "scripts/dependency_transaction_adapter.py"
       - "scripts/dependency_update.py"
       - "scripts/installed_artifacts.py"
+      - "scripts/baseline_bootstrap.py"
       - "scripts/managed_baseline.py"
       - "scripts/source_update_adapter.py"
       - "scripts/transaction_coordinator.py"
       - "scripts/transaction_preparation.py"
       - "scripts/update_transaction.py"
+      - "tests/test_baseline_bootstrap.py"
       - "tests/test_update_portable.py"
       - ".github/workflows/test-portable-updater.yml"
   pull_request:
@@ -57,6 +59,12 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install pygit2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run installed artifact baseline certification tests
+        shell: pwsh
+        run: |
+          python -m unittest discover -s tests -p "test_baseline_bootstrap.py" -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Run Portable updater orchestration tests
