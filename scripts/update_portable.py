@@ -12,6 +12,7 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 from importlib import metadata
+from uuid import uuid4
 from pathlib import Path
 
 import pygit2
@@ -38,6 +39,7 @@ from scripts.managed_baseline import (
 from scripts.source_update_adapter import (
     build_source_update_operations,
     prepare_source_update,
+    prepare_source_update_read_only,
 )
 from scripts.transaction_coordinator import recover_transaction, run_transaction
 from scripts.transaction_preparation import (
@@ -394,12 +396,19 @@ def _prepare_and_run_update(
         else {}
     )
 
-    source_record = prepare_source_update(portable_root, target_version)
+    if preflight_only:
+        source_record, requirements_text = prepare_source_update_read_only(
+            portable_root,
+            target_version,
+            state_dir / f".preflight-git-{uuid4().hex}",
+        )
+    else:
+        source_record = prepare_source_update(portable_root, target_version)
+        requirements_text = _target_requirements_text(comfyui_dir, source_record)
     print(
         "Source preflight complete: "
         f"v{source_record['old_version']} -> v{source_record['target_version']}"
     )
-    requirements_text = _target_requirements_text(comfyui_dir, source_record)
 
     transaction_id = (
         datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
@@ -445,7 +454,7 @@ def _prepare_and_run_update(
             "note": "No source checkout or Python package installation was performed.",
         }
         report_path = transaction_dir / "preflight-report.json"
-        report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\\n", encoding="utf-8")
+        report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         print("Preflight blocked by missing exact rollback provenance: " + ", ".join(report["rollback_blockers"]))
         print(f"Preflight report: {report_path}")
         return
