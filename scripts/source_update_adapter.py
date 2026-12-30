@@ -209,9 +209,9 @@ def prepare_source_update_read_only(
     try:
         isolated = pygit2.init_repository(str(bare_path), bare=True)
         isolated_remote = isolated.remotes.create("origin", remote.url)
-        tag_ref = f"refs/tags/v{target_version}"
-        isolated_remote.fetch([f"+{tag_ref}:{tag_ref}"])
-        target_commit = updater.resolve_release_tag(isolated, target_version)
+        target_commit = updater.obtain_release_tag(
+            isolated, isolated_remote, target_version
+        )
 
         current_paths = updater.collect_tracked_paths(repo, old_commit.tree)
         target_paths = updater.collect_tracked_paths(isolated, target_commit.tree)
