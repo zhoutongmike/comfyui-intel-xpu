@@ -1,0 +1,46 @@
+name: ComfyUI compatibility manifest tests
+
+on:
+  push:
+    branches:
+      - feature/comfyui-updater-prototype
+    paths:
+      - "compatibility/comfyui-version.json"
+      - "tests/test_comfyui_compatibility_manifest.py"
+      - ".github/workflows/test-comfyui-compatibility-manifest.yml"
+  pull_request:
+    paths:
+      - "compatibility/comfyui-version.json"
+      - "tests/test_comfyui_compatibility_manifest.py"
+      - ".github/workflows/test-comfyui-compatibility-manifest.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: comfyui-compatibility-manifest-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-python313:
+    name: Windows / Python 3.13
+    runs-on: windows-2025
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13.14"
+          architecture: x64
+
+      - name: Validate compatibility manifest
+        shell: pwsh
+        run: |
+          python --version
+          python -m unittest discover -s tests -p "test_comfyui_compatibility_manifest.py" -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
