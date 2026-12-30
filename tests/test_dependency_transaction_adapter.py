@@ -100,5 +100,28 @@ class DependencyTransactionAdapterArtifactTests(unittest.TestCase):
             self.assertEqual(calls, [])
 
 
+    def test_valid_wheel_runs_one_offline_pip_install(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            wheel_path = root / "demo_pkg-1.2-py3-none-any.whl"
+            write_wheel(wheel_path)
+            digest = hashlib.sha256(wheel_path.read_bytes()).hexdigest()
+            calls = []
+            adapter = DependencyTransactionAdapter(
+                python_exe=Path(sys.executable),
+                artifact_dir=root,
+                command_runner=lambda command: calls.append(command),
+            )
+
+            adapter.install(install_plan(wheel_path, digest))
+
+            self.assertEqual(len(calls), 1)
+            command = calls[0]
+            self.assertIn("--no-index", command)
+            self.assertIn("--no-deps", command)
+            self.assertNotIn("-r", command)
+            self.assertEqual(command[-1], str(wheel_path))
+
+
 if __name__ == "__main__":
     unittest.main()
