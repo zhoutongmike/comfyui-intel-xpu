@@ -193,19 +193,21 @@ class PortableUpdaterOrchestrationTests(unittest.TestCase):
                 },
             }
 
-            with patch("scripts.update_portable.read_managed_artifact_baseline_payload", return_value=None), \\
-                 patch("scripts.update_portable.prepare_source_update_read_only", return_value=(source, "sample-package==2.0\\n")), \\
-                 patch("scripts.update_portable.write_requirement_plan", side_effect=write_requirements), \\
-                 patch("scripts.update_portable.build_pip_dry_run_command", return_value=["python", "pip", "--dry-run"]), \\
-                 patch("scripts.update_portable._run_command", side_effect=run_command), \\
-                 patch("scripts.update_transaction.collect_installed_artifacts", return_value=provenance_snapshot), \\
-                 patch("scripts.update_portable.build_pip_download_command") as download, \\
-                 patch("scripts.update_portable.verify_install_artifacts") as verify_target, \\
-                 patch("scripts.update_portable.verify_rollback_artifacts") as verify_rollback, \\
-                 patch("scripts.update_portable.run_transaction") as run_transaction, \\
-                 patch("scripts.update_portable.build_source_update_operations") as source_operations, \\
-                 patch("scripts.update_portable.prepare_source_update") as mutating_prepare, \\
-                 patch("scripts.update_portable.DependencyTransactionAdapter.install") as dependency_install:
+            with (
+                patch("scripts.update_portable.read_managed_artifact_baseline_payload", return_value=None),
+                patch("scripts.update_portable.prepare_source_update_read_only", return_value=(source, "sample-package==2.0\\n")),
+                patch("scripts.update_portable.write_requirement_plan", side_effect=write_requirements),
+                patch("scripts.update_portable.build_pip_dry_run_command", return_value=["python", "pip", "--dry-run"]),
+                patch("scripts.update_portable._run_command", side_effect=run_command),
+                patch("scripts.update_transaction.collect_installed_artifacts", return_value=provenance_snapshot),
+                patch("scripts.update_portable.build_pip_download_command") as download,
+                patch("scripts.update_portable.verify_install_artifacts") as verify_target,
+                patch("scripts.update_portable.verify_rollback_artifacts") as verify_rollback,
+                patch("scripts.update_portable.run_transaction") as run_transaction,
+                patch("scripts.update_portable.build_source_update_operations") as source_operations,
+                patch("scripts.update_portable.prepare_source_update") as mutating_prepare,
+                patch("scripts.update_portable.DependencyTransactionAdapter.install") as dependency_install,
+            ):
                 from scripts.update_portable import _prepare_and_run_update
                 _prepare_and_run_update(
                     portable, python, comfyui, "0.51.0", manifest_path,
