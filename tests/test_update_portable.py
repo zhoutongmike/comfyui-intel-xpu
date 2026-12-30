@@ -107,7 +107,8 @@ class PortableUpdaterOrchestrationTests(unittest.TestCase):
         )
         commands = []
         with patch("scripts.update_portable._run_command", side_effect=lambda command, label: commands.append((command, label))), patch(
-            "scripts.update_portable._installed_versions", return_value={}
+            "scripts.update_portable._installed_versions",
+            return_value={"new-package": "2.0", "old-package": "2.0"},
         ), patch("scripts.update_portable._verify_dependency_state"):
             callback()
 
