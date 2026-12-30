@@ -123,5 +123,23 @@ class DependencyTransactionAdapterArtifactTests(unittest.TestCase):
             self.assertEqual(command[-1], str(wheel_path))
 
 
+    def test_wheel_filename_identity_must_match_transaction_plan(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            wheel_path = root / "different_pkg-9.9-py3-none-any.whl"
+            write_wheel(wheel_path, name="demo-pkg", version="1.2")
+            digest = hashlib.sha256(wheel_path.read_bytes()).hexdigest()
+            calls = []
+            adapter = DependencyTransactionAdapter(
+                python_exe=Path(sys.executable),
+                artifact_dir=root,
+                command_runner=lambda command: calls.append(command),
+            )
+
+            with self.assertRaisesRegex(RuntimeError, "filename"):
+                adapter.install(install_plan(wheel_path, digest))
+            self.assertEqual(calls, [])
+
+
 if __name__ == "__main__":
     unittest.main()
