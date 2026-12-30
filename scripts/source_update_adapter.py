@@ -197,8 +197,8 @@ def prepare_source_update_read_only(
         raise RuntimeError(f"ComfyUI is already at v{target_version}; nothing to update.")
 
     scratch = Path(scratch_dir).expanduser().resolve()
-    if scratch == root or root in scratch.parents or scratch in root.parents:
-        raise RuntimeError("Preflight Git scratch directory must be outside the Portable root.")
+    if scratch == comfyui_dir or comfyui_dir in scratch.parents:
+        raise RuntimeError("Preflight Git scratch directory must be outside the ComfyUI worktree.")
     scratch.mkdir(parents=True, exist_ok=False)
     bare_path = scratch / "objects.git"
     try:
