@@ -17,6 +17,12 @@ from pathlib import Path
 import pygit2
 from pip._vendor.packaging.utils import canonicalize_name
 
+# Running this file directly places scripts/ rather than the Portable root on sys.path.
+# Add the parent so the updater can consistently import its sibling modules.
+_REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPOSITORY_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPOSITORY_ROOT))
+
 from scripts.dependency_transaction_adapter import DependencyTransactionAdapter
 from scripts.dependency_update import (
     load_runtime_manifest,
