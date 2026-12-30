@@ -63,5 +63,42 @@ class DependencyTransactionAdapterArtifactTests(unittest.TestCase):
             self.assertEqual(calls, [])
 
 
+    def test_all_wheels_are_validated_before_any_pip_command_runs(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            first = root / "demo_pkg-1.2-py3-none-any.whl"
+            second = root / "second_pkg-1.0-py3-none-any.whl"
+            write_wheel(first)
+            write_wheel(second, name="second-pkg", version="1.0")
+            first_digest = hashlib.sha256(first.read_bytes()).hexdigest()
+            second_digest = hashlib.sha256(second.read_bytes()).hexdigest()
+            second.write_bytes(second.read_bytes() + b"tampered")
+            calls = []
+            adapter = DependencyTransactionAdapter(
+                python_exe=Path(sys.executable),
+                artifact_dir=root,
+                command_runner=lambda command: calls.append(command),
+            )
+            plan = {
+                "install": [
+                    {
+                        "name": "demo-pkg",
+                        "version": "1.2",
+                        "artifact_filename": first.name,
+                        "artifact_sha256": first_digest,
+                    },
+                    {
+                        "name": "second-pkg",
+                        "version": "1.0",
+                        "artifact_filename": second.name,
+                        "artifact_sha256": second_digest,
+                    },
+                ]
+            }
+            with self.assertRaisesRegex(RuntimeError, "SHA256"):
+                adapter.install(plan)
+            self.assertEqual(calls, [])
+
+
 if __name__ == "__main__":
     unittest.main()
