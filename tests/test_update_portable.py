@@ -235,7 +235,7 @@ class PortableUpdaterOrchestrationTests(unittest.TestCase):
             self.assertEqual(report["target_wheels_verified"], 0)
             self.assertEqual(report["rollback_wheels_verified"], 0)
             self.assertIn("No source checkout", report["note"])
-            self.assertTrue(reports[0].read_bytes().endswith(b"\\n"))
+            self.assertTrue(reports[0].read_bytes().endswith(b"\n"))
 
     def test_baseline_candidate_preserves_existing_records_and_replaces_updated_package(self):
         old = {
