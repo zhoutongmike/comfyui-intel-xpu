@@ -377,7 +377,8 @@ class SourceUpdateAdapterIntegrationTests(unittest.TestCase):
         bare_path = self.root / "remote.git"
         bare = pygit2.init_repository(str(bare_path), bare=True)
         self.repo.create_reference("refs/tags/v0.50.0", self.target)
-        remote = self.repo.remotes.create("origin", str(bare_path))
+        remote = self.repo.remotes["origin"]
+        remote.set_url(str(bare_path))
         remote.push(["refs/heads/main:refs/heads/main", "refs/tags/v0.50.0:refs/tags/v0.50.0"])
         before_head = self.repo.head.target
         before_refs = sorted((name, str(ref.target)) for name, ref in self.repo.references.items())
