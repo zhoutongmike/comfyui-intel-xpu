@@ -16,6 +16,7 @@ on:
       - "scripts/managed_baseline.py"
       - "tests/test_managed_baseline.py"
       - "scripts/transaction_preparation.py"
+      - "scripts/dependency_transaction_adapter.py"
       - "scripts/source_update_adapter.py"
       - "scripts/update_comfyui.py"
       - "tests/test_source_update_adapter.py"
@@ -39,6 +40,7 @@ on:
       - "tests/test_update_transaction.py"
       - "tests/test_installed_artifacts.py"
       - "tests/test_pip_resolver.py"
+      - "scripts/dependency_transaction_adapter.py"
       - "tests/test_dependency_transaction_adapter.py"
       - ".github/workflows/test-dependency-updater.yml"
   workflow_dispatch:
