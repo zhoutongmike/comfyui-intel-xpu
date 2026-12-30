@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import sys
+import tempfile
 import unittest
+from argparse import Namespace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -8,10 +11,38 @@ from scripts.update_portable import (
     _build_baseline_candidate,
     _expected_rollback_hashes,
     _rollback_callback,
+    parse_args,
+    run,
 )
 
 
 class PortableUpdaterOrchestrationTests(unittest.TestCase):
+    def test_cli_accepts_preflight_only_flag(self):
+        with patch.object(sys, "argv", [
+            "update_portable.py", "--portable-root", "C:/ComfyUI",
+            "--version", "0.51.0", "--preflight-only",
+        ]):
+            args = parse_args()
+        self.assertTrue(args.preflight_only)
+        self.assertEqual(args.version, "0.51.0")
+
+    def test_preflight_run_skips_pending_transaction_recovery(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            args = Namespace(portable_root=root, version="0.51.0",
+                manifest=root / "manifest.json", state_dir=root / "state",
+                preflight_only=True)
+            with patch("scripts.update_portable.parse_args", return_value=args), \
+                 patch("scripts.update_portable._portable_paths",
+                       return_value=(root, root / "python.exe", root / "ComfyUI")), \
+                 patch("scripts.update_portable.load_runtime_manifest",
+                       return_value={"target": {"architecture": "x86_64", "python_abi": "cp313"}}), \
+                 patch("scripts.update_portable._recover_pending_transactions") as recover, \
+                 patch("scripts.update_portable._prepare_and_run_update") as prepare:
+                self.assertEqual(run(), 0)
+            recover.assert_not_called()
+            self.assertTrue(prepare.call_args.kwargs["preflight_only"])
+
     def test_baseline_candidate_preserves_existing_records_and_replaces_updated_package(self):
         old = {
             "schema_version": 1,
