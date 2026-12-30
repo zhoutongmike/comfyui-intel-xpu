@@ -175,6 +175,7 @@ def prepare_source_update_read_only(
     All fetched Git objects and temporary refs are confined to scratch_dir.
     The user's ComfyUI repository, refs, index, and worktree are only read.
     """
+    import gc
     import shutil
 
     if not isinstance(target_version, str) or not _VERSION_RE.fullmatch(target_version):
@@ -201,6 +202,10 @@ def prepare_source_update_read_only(
         raise RuntimeError("Preflight Git scratch directory must be outside the ComfyUI worktree.")
     scratch.mkdir(parents=True, exist_ok=False)
     bare_path = scratch / "objects.git"
+    isolated = None
+    isolated_remote = None
+    target_commit = None
+    requirements_blob = None
     try:
         isolated = pygit2.init_repository(str(bare_path), bare=True)
         isolated_remote = isolated.remotes.create("origin", remote.url)
@@ -250,7 +255,16 @@ def prepare_source_update_read_only(
         }
         return validate_source_update_metadata(metadata), requirements_text
     finally:
+        # libgit2 keeps pack/index files open while Repository, Remote, Commit,
+        # or Blob wrappers remain alive. Windows refuses to unlink those files.
+        requirements_blob = None
+        target_commit = None
+        isolated_remote = None
+        isolated = None
+        gc.collect()
         shutil.rmtree(scratch, ignore_errors=False)
+
+
 def _open_repository(
     metadata: dict,
     expected_portable_root: Path | str,
