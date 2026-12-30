@@ -141,5 +141,20 @@ class DependencyTransactionAdapterArtifactTests(unittest.TestCase):
             self.assertEqual(calls, [])
 
 
+    def test_empty_install_plan_does_not_invoke_pip(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            calls = []
+            adapter = DependencyTransactionAdapter(
+                python_exe=Path(sys.executable),
+                artifact_dir=root,
+                command_runner=lambda command: calls.append(command),
+            )
+
+            adapter.install({"install": []})
+
+            self.assertEqual(calls, [])
+
+
 if __name__ == "__main__":
     unittest.main()
