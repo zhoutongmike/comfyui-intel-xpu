@@ -28,6 +28,7 @@ if not exist "%MANIFEST%" (
 )
 
 set "TARGET_VERSION=%~1"
+set "UPDATER_MODE=%~2"
 if "%TARGET_VERSION%"=="" (
     echo.
     set /p TARGET_VERSION=Enter the official ComfyUI release version (for example 0.51.0): 
@@ -40,19 +41,32 @@ if "%TARGET_VERSION%"=="" (
 )
 
 echo.
-echo Transactional ComfyUI Portable update
-echo Target release: v%TARGET_VERSION%
-echo.
-echo The updater will stage and verify target and rollback wheels first.
-echo It will stop before changing the environment if exact rollback is unavailable.
-echo.
-
-"%PYTHON%" -s "%UPDATER%" --portable-root "%~dp0." --version "%TARGET_VERSION%" --manifest "%MANIFEST%"
+if /I "%UPDATER_MODE%"=="--preflight-only" (
+    echo Read-only ComfyUI Portable update preflight
+    echo Target release: v%TARGET_VERSION%
+    echo.
+    echo This mode will not change the ComfyUI checkout or install Python packages.
+    echo It will resolve dependencies and verify target and rollback wheels.
+    echo.
+    "%PYTHON%" -s "%UPDATER%" --portable-root "%~dp0." --version "%TARGET_VERSION%" --manifest "%MANIFEST%" --preflight-only
+) else (
+    echo Transactional ComfyUI Portable update
+    echo Target release: v%TARGET_VERSION%
+    echo.
+    echo The updater will stage and verify target and rollback wheels first.
+    echo It will stop before changing the environment if exact rollback is unavailable.
+    echo.
+    "%PYTHON%" -s "%UPDATER%" --portable-root "%~dp0." --version "%TARGET_VERSION%" --manifest "%MANIFEST%"
+)
 set "RESULT=%ERRORLEVEL%"
 
 echo.
 if "%RESULT%"=="0" (
-    echo [SUCCESS] ComfyUI source and dependency update verified.
+    if /I "%UPDATER_MODE%"=="--preflight-only" (
+        echo [SUCCESS] Read-only preflight completed. Review the preflight report.
+    ) else (
+        echo [SUCCESS] ComfyUI source and dependency update verified.
+    )
 ) else (
     echo [ERROR] Update failed or was safely blocked. Review the details above.
 )
