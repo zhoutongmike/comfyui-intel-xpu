@@ -1,0 +1,67 @@
+from __future__ import annotations
+
+import hashlib
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+from scripts.dependency_transaction_adapter import DependencyTransactionAdapter
+
+
+def write_wheel(path: Path, *, name: str = "demo-pkg", version: str = "1.2") -> None:
+    dist_info = f"{name.replace('-', '_')}-{version}.dist-info"
+    with zipfile.ZipFile(path, "w") as wheel:
+        wheel.writestr(
+            f"{dist_info}/METADATA",
+            f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n",
+        )
+        wheel.writestr(
+            f"{dist_info}/WHEEL",
+            "Wheel-Version: 1.0\nGenerator: updater-test\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+        )
+
+
+def install_plan(wheel_path: Path, expected_digest: str) -> dict:
+    return {
+        "install": [{
+            "name": "demo-pkg",
+            "version": "1.2",
+            "artifact_filename": wheel_path.name,
+            "artifact_sha256": expected_digest,
+        }]
+    }
+
+
+class DependencyTransactionAdapterArtifactTests(unittest.TestCase):
+    def test_install_revalidates_wheel_hash_and_metadata_before_running_pip(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            wheel_path = root / "demo_pkg-1.2-py3-none-any.whl"
+            calls = []
+
+            # A wheel whose bytes changed after preparation must never reach pip.
+            write_wheel(wheel_path)
+            expected_digest = hashlib.sha256(wheel_path.read_bytes()).hexdigest()
+            wheel_path.write_bytes(wheel_path.read_bytes() + b"tampered")
+            adapter = DependencyTransactionAdapter(
+                python_exe=Path(sys.executable),
+                artifact_dir=root,
+                command_runner=lambda command: calls.append(command),
+            )
+            with self.assertRaisesRegex(RuntimeError, "SHA256"):
+                adapter.install(install_plan(wheel_path, expected_digest))
+            self.assertEqual(calls, [])
+
+            # Even a hash-matching wheel must be rejected when its embedded
+            # distribution identity differs from the transaction plan.
+            write_wheel(wheel_path, name="other-pkg", version="1.2")
+            actual_digest = hashlib.sha256(wheel_path.read_bytes()).hexdigest()
+            with self.assertRaisesRegex(RuntimeError, "METADATA"):
+                adapter.install(install_plan(wheel_path, actual_digest))
+            self.assertEqual(calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
