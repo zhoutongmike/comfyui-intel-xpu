@@ -64,7 +64,7 @@ class DependencyTransactionAdapter:
             filename_name, filename_version, _, _ = parse_wheel_filename(filename)
             filename_identity_matches = (
                 canonicalize_name(filename_name) == canonicalize_name(name)
-                and Version(filename_version) == Version(version)
+                and filename_version == Version(version)
             )
         except (TypeError, ValueError):
             filename_identity_matches = False
