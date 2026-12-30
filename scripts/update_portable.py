@@ -200,12 +200,10 @@ def _rollback_callback(
             python_exe, plan, rollback_requirements, rollback_dir
         )
         if new_to_remove:
-            uninstall = next(
-                (command for command in commands if command[3] == "uninstall"),
-                None,
-            )
-            if uninstall is None:
-                raise RuntimeError("Rollback plan is missing the package-uninstall command.")
+            uninstall = [
+                str(python_exe), "-m", "pip", "uninstall",
+                "--disable-pip-version-check", "--yes", *new_to_remove,
+            ]
             _run_command(uninstall, label="Remove newly introduced dependencies")
 
         # Reinstalling a hash-verified wheel with --force-reinstall is safe to
