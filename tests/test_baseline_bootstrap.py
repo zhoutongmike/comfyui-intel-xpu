@@ -193,6 +193,10 @@ class BaselineBootstrapTests(unittest.TestCase):
             wheel_dir, site = root / "wheels", root / "site"
             wheel_dir.mkdir(); site.mkdir()
             wheel, members = make_wheel(wheel_dir)
+            for name, content in members.items():
+                installed = site / name
+                installed.parent.mkdir(parents=True, exist_ok=True)
+                installed.write_bytes(content)
             dist_info = "demo_pkg-1.0.0.dist-info"
             rows = []
             for name, content in members.items():
