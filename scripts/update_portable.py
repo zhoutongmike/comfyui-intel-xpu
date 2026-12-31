@@ -65,6 +65,10 @@ class PipNetworkOperationError(RuntimeError):
     """A pip online operation failed because its network connection failed."""
 
 
+class PipNetworkConfigurationCancelled(RuntimeError):
+    """The user cancelled proxy/index configuration after a failed probe."""
+
+
 def _looks_like_pip_network_failure(output: str) -> bool:
     markers = (
         "connectionerror", "connection refused", "connection reset",
@@ -429,7 +433,7 @@ def _ensure_pip_connectivity(
         except EOFError:
             supplied_url = ""
         if not supplied_url:
-            raise PipNetworkOperationError(
+            raise PipNetworkConfigurationCancelled(
                 "PyPI connectivity configuration was cancelled."
             ) from None
         try:
