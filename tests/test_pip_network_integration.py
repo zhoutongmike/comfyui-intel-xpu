@@ -117,7 +117,7 @@ class PipConnectivityIntegrationTests(unittest.TestCase):
             path = Path(temp) / "pip-report.json"
             _write_sanitized_pip_report(path, report)
             raw = path.read_text(encoding="utf-8")
-            self.assertTrue(raw.endswith("\\n"))
+            self.assertTrue(raw.endswith("\n"))
             loaded = json.loads(raw)
         url = loaded["install"][0]["download_info"]["url"]
         self.assertEqual(url, "https://packages.example/pkg.whl")
