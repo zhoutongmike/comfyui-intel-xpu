@@ -150,7 +150,7 @@ class IsolatedFetchTests(unittest.TestCase):
             )
             (stale / "leftover.txt").write_text("leftover", encoding="utf-8")
 
-            with patch.object(network_fetch.os, "kill", side_effect=ProcessLookupError):
+            with patch.object(network_fetch, "_process_is_alive", return_value=False):
                 cleaned, retained = network_fetch.cleanup_stale_scratch_directories(temp)
 
             self.assertEqual((cleaned, retained), (1, 0))
@@ -204,6 +204,20 @@ class IsolatedFetchTests(unittest.TestCase):
             self.assertEqual(calls["count"], 2)
             self.assertFalse(stale.exists())
 
+    def test_unknown_process_state_preserves_scratch_directory(self):
+        with tempfile.TemporaryDirectory() as temp:
+            uncertain = Path(temp) / f"{network_fetch.SCRATCH_PREFIX}uncertain"
+            uncertain.mkdir()
+            (uncertain / network_fetch.SCRATCH_MARKER).write_text(
+                network_fetch._scratch_marker_content(), encoding="utf-8"
+            )
+
+            with patch.object(network_fetch, "_process_is_alive", return_value=None):
+                cleaned, retained = network_fetch.cleanup_stale_scratch_directories(temp)
+
+            self.assertEqual((cleaned, retained), (0, 0))
+            self.assertTrue(uncertain.is_dir())
+
     def test_stale_cleanup_preserves_directory_owned_by_live_process(self):
         with tempfile.TemporaryDirectory() as temp:
             active = Path(temp) / f"{network_fetch.SCRATCH_PREFIX}active"
@@ -212,7 +226,7 @@ class IsolatedFetchTests(unittest.TestCase):
                 network_fetch._scratch_marker_content(), encoding="utf-8"
             )
 
-            with patch.object(network_fetch.os, "kill", return_value=None):
+            with patch.object(network_fetch, "_process_is_alive", return_value=True):
                 cleaned, retained = network_fetch.cleanup_stale_scratch_directories(temp)
 
             self.assertEqual((cleaned, retained), (0, 0))
