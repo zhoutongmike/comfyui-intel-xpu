@@ -21,7 +21,7 @@ from scripts.transaction_coordinator import (
 def _project_child_code(code: str) -> str:
     """Make the project importable in isolated embedded-Python child processes."""
     project_root = Path(__file__).resolve().parents[1]
-    return f"import sys; sys.path.insert(0, {str(project_root)!r})\\n" + code
+    return f"import sys; sys.path.insert(0, {str(project_root)!r})\n" + code
 
 from scripts.update_transaction import (
     load_transaction_journal,
