@@ -114,7 +114,10 @@ def validate_source_update_metadata(metadata: object) -> dict:
     return normalized
 
 
-def prepare_source_update(\n    portable_root: Path | str, target_version: str,\n    *, proxy: str | None = None, mirror: str | None = None,\n) -> dict:
+def prepare_source_update(
+    portable_root: Path | str, target_version: str,
+    *, proxy: str | None = None, mirror: str | None = None,
+) -> dict:
     """Fetch and preflight an official release without changing the worktree.
 
     The returned record is intended to be stored under transaction metadata
