@@ -95,6 +95,55 @@ def _remove_scratch_directory(path: Path, *, attempts: int = 6) -> OSError | Non
     return cleanup_error
 
 
+def _process_is_alive(pid: int) -> bool | None:
+    """Return True/False when process state is known, otherwise None.
+
+    Windows os.kill(pid, 0) is not a safe liveness probe: non-console signals
+    can terminate the target process. Use query-only Win32 access instead.
+    """
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        ERROR_INVALID_PARAMETER = 87
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        open_process = kernel32.OpenProcess
+        open_process.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        open_process.restype = wintypes.HANDLE
+        get_exit_code = kernel32.GetExitCodeProcess
+        get_exit_code.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        get_exit_code.restype = wintypes.BOOL
+        close_handle = kernel32.CloseHandle
+        close_handle.argtypes = [wintypes.HANDLE]
+        close_handle.restype = wintypes.BOOL
+
+        handle = open_process(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            error = ctypes.get_last_error()
+            return False if error == ERROR_INVALID_PARAMETER else None
+
+        try:
+            exit_code = wintypes.DWORD()
+            if not get_exit_code(handle, ctypes.byref(exit_code)):
+                return None
+            return exit_code.value == STILL_ACTIVE
+        finally:
+            close_handle(handle)
+
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return None
+    return True
+
+
 def cleanup_stale_scratch_directories(
     scratch_parent: str | Path | None = None,
 ) -> tuple[int, int]:
@@ -139,16 +188,10 @@ def cleanup_stale_scratch_directories(
             ):
                 continue
             owner_pid = ownership["pid"]
-            try:
-                os.kill(owner_pid, 0)
-            except ProcessLookupError:
-                pass
-            except PermissionError:
-                # The process exists but belongs to another security context.
-                continue
-            else:
-                # Never remove a scratch directory that may belong to a live
-                # concurrent updater process.
+            process_alive = _process_is_alive(owner_pid)
+            if process_alive is not False:
+                # Preserve directories when the owner is alive or its state
+                # cannot be established safely.
                 continue
             error = _remove_scratch_directory(candidate)
             if error is None:
