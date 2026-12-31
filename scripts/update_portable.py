@@ -644,8 +644,8 @@ def run() -> int:
         state_dir,
         baseline_path,
         preflight_only=args.preflight_only,
-        proxy=args.proxy,
-        mirror=args.mirror,
+        proxy=getattr(args, "proxy", None),
+        mirror=getattr(args, "mirror", None),
     )
     return 0
 
