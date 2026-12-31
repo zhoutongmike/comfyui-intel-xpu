@@ -169,6 +169,9 @@ def prepare_source_update_read_only(
     portable_root: Path | str,
     target_version: str,
     scratch_dir: Path | str,
+    *,
+    proxy: str | None = None,
+    mirror: str | None = None,
 ) -> tuple[dict, str]:
     """Resolve and validate a release using an isolated bare repository.
 
