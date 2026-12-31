@@ -51,7 +51,7 @@ class PipConnectivityIntegrationTests(unittest.TestCase):
         proxy = "http://user:secret@127.0.0.1:8080"
         with patch(
             "scripts.update_portable._run_command",
-            side_effect=[RuntimeError("direct connection failed"), None],
+            side_effect=[PipNetworkOperationError("direct connection failed"), None],
         ), patch("builtins.input", return_value=proxy):
             _ensure_pip_connectivity(Path("python.exe"), network)
         self.assertEqual(network.proxy, proxy)
@@ -63,7 +63,7 @@ class PipConnectivityIntegrationTests(unittest.TestCase):
         with patch(
             "scripts.update_portable._run_command",
             side_effect=[
-                RuntimeError("direct connection failed"),
+                PipNetworkOperationError("direct connection failed"),
                 PipNetworkOperationError(f"ProxyError: failed to connect to {proxy}"),
             ],
         ), patch("builtins.input", side_effect=[proxy, ""]), redirect_stdout(output):
