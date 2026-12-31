@@ -192,8 +192,7 @@ class IsolatedFetchTests(unittest.TestCase):
                     raise PermissionError("sharing violation")
                 return real_rmtree(path)
 
-            with patch.object(network_fetch.shutil, "rmtree", side_effect=flaky_rmtree), \\
-                 patch.object(network_fetch.time if hasattr(network_fetch, "time") else network_fetch, "sleep", create=True):
+            with patch.object(network_fetch.shutil, "rmtree", side_effect=flaky_rmtree):
                 cleaned, retained = network_fetch.cleanup_stale_scratch_directories(temp)
 
             self.assertEqual((cleaned, retained), (1, 0))
