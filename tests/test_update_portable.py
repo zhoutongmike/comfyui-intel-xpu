@@ -10,6 +10,7 @@ from unittest.mock import patch
 from scripts.pip_network import PipNetworkConfig
 from scripts.update_portable import (
     _build_baseline_candidate,
+    _owned_transaction_preparation,
     _expected_rollback_hashes,
     _rollback_callback,
     parse_args,
@@ -483,6 +484,74 @@ class PortableUpdaterOrchestrationTests(unittest.TestCase):
 
         self.assertEqual(len(commands), 1)
         self.assertIn("check", commands[0])
+
+
+    def test_unjournaled_preparation_failure_removes_only_owned_transaction_dir(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            owned = root / "transactions" / "attempt-1"
+            owned.mkdir(parents=True)
+            (owned / "staging").mkdir()
+            unrelated = root / "transactions" / "older"
+            unrelated.mkdir()
+            (unrelated / "journal.json").write_text("keep", encoding="utf-8")
+
+            with self.assertRaisesRegex(RuntimeError, "injected failure"):
+                with _owned_transaction_preparation(
+                    owned, owned / "journal.json", preflight_only=False
+                ):
+                    (owned / "staging" / "partial.txt").write_text("partial", encoding="utf-8")
+                    raise RuntimeError("injected failure")
+
+            self.assertFalse(owned.exists())
+            self.assertTrue((unrelated / "journal.json").is_file())
+
+    def test_journaled_preparation_directory_is_preserved_even_when_body_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            owned = Path(directory) / "attempt"
+            owned.mkdir()
+            journal = owned / "journal.json"
+            with self.assertRaisesRegex(RuntimeError, "injected failure"):
+                with _owned_transaction_preparation(owned, journal, preflight_only=False):
+                    journal.write_text('{"phase":"prepared"}', encoding="utf-8")
+                    raise RuntimeError("injected failure")
+            self.assertTrue(journal.is_file())
+
+    def test_successful_preflight_report_is_preserved(self):
+        with tempfile.TemporaryDirectory() as directory:
+            owned = Path(directory) / "attempt"
+            owned.mkdir()
+            report = owned / "preflight-report.json"
+            with _owned_transaction_preparation(
+                owned, owned / "journal.json", preflight_only=True
+            ):
+                report.write_text('{"result":"ready"}', encoding="utf-8")
+            self.assertTrue(report.is_file())
+
+    def test_preflight_without_report_is_cleaned(self):
+        with tempfile.TemporaryDirectory() as directory:
+            owned = Path(directory) / "attempt"
+            owned.mkdir()
+            with _owned_transaction_preparation(
+                owned, owned / "journal.json", preflight_only=True
+            ):
+                (owned / "partial.json").write_text("partial", encoding="utf-8")
+            self.assertFalse(owned.exists())
+
+    def test_cleanup_failure_warns_and_preserves_original_exception(self):
+        with tempfile.TemporaryDirectory() as directory:
+            owned = Path(directory) / "attempt"
+            owned.mkdir()
+            with patch("scripts.update_portable.shutil.rmtree", side_effect=PermissionError("locked")), \
+                 patch("builtins.print") as output:
+                with self.assertRaisesRegex(RuntimeError, "original failure"):
+                    with _owned_transaction_preparation(
+                        owned, owned / "journal.json", preflight_only=False
+                    ):
+                        raise RuntimeError("original failure")
+            output.assert_called_once()
+            self.assertTrue(owned.is_dir())
+
 
 
 if __name__ == "__main__":
