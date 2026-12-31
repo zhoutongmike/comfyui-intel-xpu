@@ -19,7 +19,7 @@ class IsolatedFetchTests(unittest.TestCase):
 
         with patch.object(network_fetch.pygit2, "settings") as settings, \
              patch.object(network_fetch.pygit2, "init_repository", return_value=fake_repo), \
-             patch.object(network_fetch, "print") as output:
+             patch.object(network_fetch, "print", create=True) as output:
             result = network_fetch._worker_main([
                 "--worker", "--repository", "scratch.git",
                 "--remote-url", "https://example.invalid/repo.git",
