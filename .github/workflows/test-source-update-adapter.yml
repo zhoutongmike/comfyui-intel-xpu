@@ -55,7 +55,7 @@ jobs:
         run: |
           python -m unittest discover -s tests -p "test_source_update_adapter*.py" -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m unittest discover -s tests -p "test_update_comfyui_network.py" -v
+          python -m unittest discover -s tests -p "test_network_fetch.py" -v\n          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n          python -m unittest discover -s tests -p "test_update_comfyui_network.py" -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p "test_update_portable.py" -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
