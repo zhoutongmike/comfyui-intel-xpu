@@ -5,21 +5,25 @@ on:
     branches:
       - feature/comfyui-updater-prototype
     paths:
-      - "scripts/network_fetch.py"\n      - "scripts/source_update_adapter.py"
-      - "scripts/update_comfyui.py"
-      - "scripts/update_portable.py"
-      - "tests/test_source_update_adapter.py"
-      - "tests/test_source_update_adapter_integration.py"
-      - "tests/test_network_fetch.py"\n      - "tests/test_update_comfyui_network.py"
-      - "tests/test_update_portable.py"
-      - ".github/workflows/test-source-update-adapter.yml"
-  pull_request:
-    paths:
+      - "scripts/network_fetch.py"
       - "scripts/source_update_adapter.py"
       - "scripts/update_comfyui.py"
       - "scripts/update_portable.py"
       - "tests/test_source_update_adapter.py"
       - "tests/test_source_update_adapter_integration.py"
+      - "tests/test_network_fetch.py"
+      - "tests/test_update_comfyui_network.py"
+      - "tests/test_update_portable.py"
+      - ".github/workflows/test-source-update-adapter.yml"
+  pull_request:
+    paths:
+      - "scripts/network_fetch.py"
+      - "scripts/source_update_adapter.py"
+      - "scripts/update_comfyui.py"
+      - "scripts/update_portable.py"
+      - "tests/test_source_update_adapter.py"
+      - "tests/test_source_update_adapter_integration.py"
+      - "tests/test_network_fetch.py"
       - "tests/test_update_comfyui_network.py"
       - "tests/test_update_portable.py"
       - ".github/workflows/test-source-update-adapter.yml"
@@ -55,7 +59,9 @@ jobs:
         run: |
           python -m unittest discover -s tests -p "test_source_update_adapter*.py" -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m unittest discover -s tests -p "test_network_fetch.py" -v\n          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n          python -m unittest discover -s tests -p "test_update_comfyui_network.py" -v
+          python -m unittest discover -s tests -p "test_network_fetch.py" -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -p "test_update_comfyui_network.py" -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest discover -s tests -p "test_update_portable.py" -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
