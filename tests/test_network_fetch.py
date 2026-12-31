@@ -150,7 +150,8 @@ class IsolatedFetchTests(unittest.TestCase):
             )
             (stale / "leftover.txt").write_text("leftover", encoding="utf-8")
 
-            cleaned, retained = network_fetch.cleanup_stale_scratch_directories(temp)
+            with patch.object(network_fetch.os, "kill", side_effect=ProcessLookupError):
+                cleaned, retained = network_fetch.cleanup_stale_scratch_directories(temp)
 
             self.assertEqual((cleaned, retained), (1, 0))
             self.assertFalse(stale.exists())
