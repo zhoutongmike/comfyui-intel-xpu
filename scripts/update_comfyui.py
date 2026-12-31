@@ -403,19 +403,20 @@ def resolve_mirror_remote_url(mirror: str) -> str:
     return f"{mirror}https://github.com/Comfy-Org/ComfyUI.git"
 
 
-def _fetch_with_network_option(
-    repo: pygit2.Repository, remote: pygit2.Remote, version: str,
-    *, proxy: str | None = None, mirror: str | None = None,
-) -> None:
-    remote_url = remote.url if mirror is None else resolve_mirror_remote_url(mirror)
-    network_fetch.fetch_release_tag(repo, version, remote_url=remote_url, proxy=proxy)
+def _fetch_with_network_option(repo, remote, version, *, proxy=None, mirror=None):
+    if proxy is not None:
+        print("Testing the supplied proxy using an isolated Git fetch ...")
+        fetch_tag(remote, version, proxy=proxy)
+    elif mirror is not None:
+        mirror_remote = repo.remotes.create_anonymous(resolve_mirror_remote_url(mirror))
+        print("Testing the supplied GitHub mirror using an isolated Git fetch ...")
+        fetch_tag(mirror_remote, version)
+    else:
+        fetch_tag(remote, version)
 
 
-def obtain_release_tag(
-    repo: pygit2.Repository, remote: pygit2.Remote, version: str,
-    *, proxy: str | None = None, mirror: str | None = None,
-) -> pygit2.Commit:
-    """Fetch release tags in isolation; explicit network options take priority."""
+def obtain_release_tag(repo, remote, version, *, proxy=None, mirror=None):
+    """Fetch in an isolated repository; explicit network options take priority."""
     validate_network_options(proxy, mirror)
     if proxy is not None or mirror is not None:
         mode = "proxy" if proxy is not None else "GitHub mirror"
@@ -424,24 +425,18 @@ def obtain_release_tag(
         except Exception as exc:
             raise RuntimeError(f"Configured {mode} fetch failed: {redact_url_credentials(str(exc))}") from None
         return resolve_release_tag(repo, version)
-
     print(f"Fetching official release tag v{version} ...")
     try:
         _fetch_with_network_option(repo, remote, version)
     except Exception as direct_error:
-        prompt = (
-            "直连Github失败，请输入代理地址（末尾不要带/）或加速镜像地址（以/或者.git结尾)：\\n"
-            "Direct connection to GitHub failed. Enter a proxy URL (without a trailing /) "
-            "or a GitHub mirror URL (ending in / or .git):\\n"
-        )
+        prompt = "直连Github失败，请输入代理地址（末尾不要带/）或加速镜像地址（以/或者.git结尾)：\\n"
         while True:
             try:
                 supplied_url = input(prompt).strip()
             except EOFError:
                 supplied_url = ""
             if not supplied_url:
-                raise RuntimeError("GitHub fetch was cancelled. No source files were changed. "
-                                   f"Initial network error: {redact_url_credentials(str(direct_error))}") from None
+                raise RuntimeError("GitHub fetch was cancelled. No source files were changed. " + redact_url_credentials(str(direct_error))) from None
             try:
                 mode = classify_network_url(supplied_url)
             except RuntimeError:
