@@ -173,6 +173,24 @@ def prepare_source_update(
 
 
 
+
+def _cleanup_owned_preflight_scratch(scratch: Path) -> None:
+    """Best-effort cleanup of the exact scratch directory created by this call."""
+    import shutil
+
+    try:
+        shutil.rmtree(scratch)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        # libgit2 may briefly retain Windows pack/index handles after free().
+        # Keep the directory rather than turning a successful preflight into a failure.
+        print(
+            "Warning: could not clean this updater-owned Git preflight directory; "
+            f"it will be left for later cleanup: {scratch} ({exc})"
+        )
+
+
 def prepare_source_update_read_only(
     portable_root: Path | str,
     target_version: str,
@@ -279,6 +297,7 @@ def prepare_source_update_read_only(
             isolated.free()
         isolated = None
         gc.collect()
+        _cleanup_owned_preflight_scratch(scratch)
 
 
 def _open_repository(
