@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from scripts.pip_network import PipNetworkConfig
 from scripts.update_comfyui import classify_pip_network_url, sanitize_artifact_url
-from scripts.update_portable import _sanitize_pip_report, _sanitize_plan_artifact_urls
+from scripts.update_portable import _sanitize_pip_report, _sanitize_plan_artifact_urls, _write_sanitized_pip_report
 from scripts.update_portable import _ensure_pip_connectivity
 
 
@@ -101,6 +101,28 @@ class PipConnectivityIntegrationTests(unittest.TestCase):
             ),
             "https://packages.example:8443/files/pkg.whl",
         )
+
+    def test_sanitized_report_is_written_as_valid_json(self):
+        import json
+        import tempfile
+
+        report = {
+            "install": [{
+                "download_info": {
+                    "url": "https://user:password@packages.example/pkg.whl?token=secret#fragment"
+                }
+            }]
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "pip-report.json"
+            _write_sanitized_pip_report(path, report)
+            raw = path.read_text(encoding="utf-8")
+            self.assertTrue(raw.endswith("\\n"))
+            loaded = json.loads(raw)
+        url = loaded["install"][0]["download_info"]["url"]
+        self.assertEqual(url, "https://packages.example/pkg.whl")
+        for secret in ("user", "password", "secret", "fragment"):
+            self.assertNotIn(secret, raw)
 
     def test_transaction_plan_urls_are_sanitized_before_persistence(self):
         plan = {"install": [{
