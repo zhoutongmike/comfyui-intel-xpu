@@ -7,22 +7,21 @@ on:
     paths:
       - "scripts/source_update_adapter.py"
       - "scripts/update_comfyui.py"
+      - "scripts/update_portable.py"
       - "tests/test_source_update_adapter.py"
-      - "scripts/update_portable.py"
-      - "tests/test_update_portable.py"
-      - "tests/test_update_comfyui_network.py"
       - "tests/test_source_update_adapter_integration.py"
       - "tests/test_update_comfyui_network.py"
-      - "scripts/update_portable.py"
       - "tests/test_update_portable.py"
-      - "tests/test_source_update_adapter_integration.py"
       - ".github/workflows/test-source-update-adapter.yml"
   pull_request:
     paths:
       - "scripts/source_update_adapter.py"
       - "scripts/update_comfyui.py"
+      - "scripts/update_portable.py"
       - "tests/test_source_update_adapter.py"
-      - "tests/test_pygit2_index_sync_diagnostic.py"
+      - "tests/test_source_update_adapter_integration.py"
+      - "tests/test_update_comfyui_network.py"
+      - "tests/test_update_portable.py"
       - ".github/workflows/test-source-update-adapter.yml"
   workflow_dispatch:
 
