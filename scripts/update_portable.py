@@ -534,6 +534,39 @@ def _prepare_source_stage(
         requirements_text = _target_requirements_text(comfyui_dir, source_record)
     return source_record, requirements_text
 
+
+def _prepare_source_stage_with_retry(*args, **kwargs) -> tuple[dict, str]:
+    """Retry only a configured GitHub network fetch before any transaction mutation."""
+    while True:
+        try:
+            return _prepare_source_stage(*args, **kwargs)
+        except RuntimeError as exc:
+            message = str(exc)
+            is_configured_network_failure = (
+                "Configured proxy fetch failed:" in message
+                or "Configured GitHub mirror fetch failed:" in message
+            )
+            if not is_configured_network_failure:
+                raise
+
+            print(message)
+            try:
+                choice = input(
+                    "网络连接失败，重新执行更新流程(Y)或退出(N)"
+                ).strip().casefold()
+            except EOFError:
+                choice = "n"
+
+            if choice == "y":
+                print("Retrying the source preparation stage only ...")
+                continue
+            if choice == "n" or not choice:
+                raise RuntimeError(
+                    "Source preparation stage was cancelled. No transaction mutation was started."
+                ) from None
+            print("请输入 Y 或 N。")
+
+
 @contextmanager
 def _prepare_dependency_stage(
     python_exe: Path, target_version: str, manifest_path: Path, manifest: dict,
@@ -702,7 +735,7 @@ def _prepare_and_run_update(
         else {}
     )
 
-    source_record, requirements_text = _prepare_source_stage(
+    source_record, requirements_text = _prepare_source_stage_with_retry(
         portable_root, comfyui_dir, target_version, state_dir,
         preflight_only=preflight_only, proxy=proxy, mirror=mirror,
         pip_network=pip_network,
