@@ -141,6 +141,65 @@ class IsolatedFetchTests(unittest.TestCase):
                 )
             self.assertEqual(calls["count"], 3)
 
+    def test_stale_owned_scratch_directory_is_removed(self):
+        with tempfile.TemporaryDirectory() as temp:
+            stale = Path(temp) / f"{network_fetch.SCRATCH_PREFIX}stale"
+            stale.mkdir()
+            (stale / network_fetch.SCRATCH_MARKER).write_text(
+                network_fetch.SCRATCH_MARKER_CONTENT, encoding="utf-8"
+            )
+            (stale / "leftover.txt").write_text("leftover", encoding="utf-8")
+
+            cleaned, retained = network_fetch.cleanup_stale_scratch_directories(temp)
+
+            self.assertEqual((cleaned, retained), (1, 0))
+            self.assertFalse(stale.exists())
+
+    def test_stale_cleanup_rejects_unmarked_and_wrong_marker_directories(self):
+        with tempfile.TemporaryDirectory() as temp:
+            unmarked = Path(temp) / f"{network_fetch.SCRATCH_PREFIX}unmarked"
+            unmarked.mkdir()
+            wrong = Path(temp) / f"{network_fetch.SCRATCH_PREFIX}wrong"
+            wrong.mkdir()
+            (wrong / network_fetch.SCRATCH_MARKER).write_text(
+                "not owned by this updater", encoding="utf-8"
+            )
+
+            cleaned, retained = network_fetch.cleanup_stale_scratch_directories(temp)
+
+            self.assertEqual((cleaned, retained), (0, 0))
+            self.assertTrue(unmarked.is_dir())
+            self.assertTrue(wrong.is_dir())
+
+    def test_stale_cleanup_is_idempotent_when_directory_is_already_gone(self):
+        with tempfile.TemporaryDirectory() as temp:
+            cleaned, retained = network_fetch.cleanup_stale_scratch_directories(temp)
+            self.assertEqual((cleaned, retained), (0, 0))
+
+    def test_stale_cleanup_retries_transient_lock(self):
+        with tempfile.TemporaryDirectory() as temp:
+            stale = Path(temp) / f"{network_fetch.SCRATCH_PREFIX}locked"
+            stale.mkdir()
+            (stale / network_fetch.SCRATCH_MARKER).write_text(
+                network_fetch.SCRATCH_MARKER_CONTENT, encoding="utf-8"
+            )
+            real_rmtree = network_fetch.shutil.rmtree
+            calls = {"count": 0}
+
+            def flaky_rmtree(path):
+                calls["count"] += 1
+                if calls["count"] < 2:
+                    raise PermissionError("sharing violation")
+                return real_rmtree(path)
+
+            with patch.object(network_fetch.shutil, "rmtree", side_effect=flaky_rmtree), \\
+                 patch.object(network_fetch.time if hasattr(network_fetch, "time") else network_fetch, "sleep", create=True):
+                cleaned, retained = network_fetch.cleanup_stale_scratch_directories(temp)
+
+            self.assertEqual((cleaned, retained), (1, 0))
+            self.assertEqual(calls["count"], 2)
+            self.assertFalse(stale.exists())
+
     def test_fetch_tag_delegates_to_isolated_worker(self):
         repo = MagicMock()
         remote_url = "https://github.com/Comfy-Org/ComfyUI.git"
