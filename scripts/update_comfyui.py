@@ -22,6 +22,7 @@ if str(_REPOSITORY_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPOSITORY_ROOT))
 
 from scripts import network_fetch
+from scripts.pip_network import PipNetworkConfig
 
 
 OFFICIAL_REMOTE_URLS = {
@@ -423,7 +424,7 @@ def _fetch_with_network_option(repo, remote, version, *, proxy=None, mirror=None
     return fetch_tag(repo, remote.url, version, proxy=proxy, mirror=mirror)
 
 
-def obtain_release_tag(repo, remote, version, *, proxy=None, mirror=None):
+def obtain_release_tag(repo, remote, version, *, proxy=None, mirror=None, pip_network=None):
     """Fetch in an isolated repository; explicit network options take priority."""
     validate_network_options(proxy, mirror)
     if proxy is not None or mirror is not None:
@@ -464,6 +465,8 @@ def obtain_release_tag(repo, remote, version, *, proxy=None, mirror=None):
             try:
                 if mode == "proxy":
                     _fetch_with_network_option(repo, remote, version, proxy=supplied_url)
+                    if pip_network is not None:
+                        pip_network.proxy = supplied_url
                 else:
                     _fetch_with_network_option(repo, remote, version, mirror=supplied_url)
             except Exception as retry_error:

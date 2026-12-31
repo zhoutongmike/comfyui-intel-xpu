@@ -141,6 +141,22 @@ class NetworkOptionTests(unittest.TestCase):
             self.assertNotIn(secret, redacted)
         self.assertIn("[REDACTED]", redacted)
 
+    def test_proxy_selected_during_github_fallback_is_shared_with_pip(self):
+        from scripts.pip_network import PipNetworkConfig
+        repo = MagicMock()
+        remote = MagicMock(url="https://github.com/Comfy-Org/ComfyUI.git")
+        config = PipNetworkConfig()
+        with patch.object(
+            updater, "fetch_tag",
+            side_effect=[RuntimeError("direct failed"), object()],
+        ), patch.object(updater, "resolve_release_tag", return_value=object()), patch(
+            "builtins.input", return_value="http://127.0.0.1:8080"
+        ):
+            updater.obtain_release_tag(
+                repo, remote, "0.50.0", pip_network=config
+            )
+        self.assertEqual(config.proxy, "http://127.0.0.1:8080")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -42,7 +42,10 @@ from scripts.source_update_adapter import (
     prepare_source_update_read_only,
 )
 from scripts.transaction_coordinator import recover_transaction, run_transaction
+from scripts.pip_network import PipNetworkConfig
+from scripts.update_comfyui import classify_network_url, redact_url_credentials
 from scripts.transaction_preparation import (
+    build_pip_connectivity_command,
     build_pip_download_command,
     build_pip_dry_run_command,
     build_rollback_commands,
@@ -59,7 +62,8 @@ from scripts.update_transaction import (
 def _run_command(command: list[str], *, label: str) -> subprocess.CompletedProcess:
     """Run a child process and include its captured output in failures."""
     print(f"\\n[{label}]")
-    print(" ".join(f'"{part}"' if " " in part else part for part in command))
+    safe_command = [redact_url_credentials(part) for part in command]
+    print(" ".join(f'"{part}"' if " " in part else part for part in safe_command))
     result = subprocess.run(
         command,
         text=True,
@@ -68,7 +72,8 @@ def _run_command(command: list[str], *, label: str) -> subprocess.CompletedProce
         check=False,
     )
     if result.stdout:
-        print(result.stdout, end="" if result.stdout.endswith("\\n") else "\\n")
+        safe_output = redact_url_credentials(result.stdout)
+        print(safe_output, end="" if safe_output.endswith("\\n") else "\\n")
     if result.returncode:
         raise RuntimeError(f"{label} failed with exit code {result.returncode}.")
     return result
@@ -387,6 +392,7 @@ def _prepare_and_run_update(
     preflight_only: bool = False,
     proxy: str | None = None,
     mirror: str | None = None,
+    pip_network: PipNetworkConfig | None = None,
 ) -> None:
     print(f"Current Portable Python: {python_exe}")
     print(f"ComfyUI target release: v{target_version}")
@@ -405,16 +411,61 @@ def _prepare_and_run_update(
             state_dir / f".preflight-git-{uuid4().hex}",
             proxy=proxy,
             mirror=mirror,
+            pip_network=pip_network,
         )
     else:
         source_record = prepare_source_update(
-            portable_root, target_version, proxy=proxy, mirror=mirror
+            portable_root, target_version, proxy=proxy, mirror=mirror,
+            pip_network=pip_network,
         )
         requirements_text = _target_requirements_text(comfyui_dir, source_record)
     print(
         "Source preflight complete: "
         f"v{source_record['old_version']} -> v{source_record['target_version']}"
     )
+
+def _ensure_pip_connectivity(
+    python_exe: Path,
+    network: PipNetworkConfig,
+) -> None:
+    """Probe the effective PyPI index and let the user configure one override."""
+    def probe() -> None:
+        _run_command(
+            build_pip_connectivity_command(python_exe, network),
+            label="Test PyPI connectivity",
+        )
+
+    try:
+        probe()
+        return
+    except RuntimeError as direct_error:
+        print("PyPI connectivity test failed: " + redact_url_credentials(str(direct_error)))
+
+    while True:
+        try:
+            supplied_url = input(
+                "请输入代理 URL（路径不以 / 或 .git 结尾）或 PyPI 镜像 URL（路径以 / 结尾），回车取消："
+            ).strip()
+        except EOFError:
+            supplied_url = ""
+        if not supplied_url:
+            raise RuntimeError("PyPI connectivity configuration was cancelled.") from None
+        try:
+            mode = classify_network_url(supplied_url)
+        except RuntimeError:
+            print("请输入有效的 HTTP(S) 代理或 PyPI 镜像 URL。")
+            continue
+        if mode == "proxy":
+            network.proxy = supplied_url
+        else:
+            network.index_url = supplied_url
+        try:
+            probe()
+            return
+        except RuntimeError as exc:
+            print("PyPI connectivity test failed: " + redact_url_credentials(str(exc)))
+            print("Enter another proxy or PyPI mirror URL, or press Enter to cancel.")
+
 
     transaction_id = (
         datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
@@ -425,6 +476,8 @@ def _prepare_and_run_update(
     target_dir = transaction_dir / "target-wheels"
     rollback_dir = transaction_dir / "rollback-wheels"
     report_path = transaction_dir / "pip-install-report.json"
+    _ensure_pip_connectivity(python_exe, pip_network or PipNetworkConfig())
+
     transaction_dir.mkdir(parents=True, exist_ok=False)
 
     filtered_requirements, constraints_file, removed = write_requirement_plan(
@@ -436,7 +489,7 @@ def _prepare_and_run_update(
         print("Protected requirements omitted from upstream plan: " + ", ".join(removed))
 
     dry_run = build_pip_dry_run_command(
-        python_exe, filtered_requirements, constraints_file, report_path
+        python_exe, filtered_requirements, constraints_file, report_path, pip_network
     )
     _run_command(dry_run, label="Resolve target ComfyUI dependencies (dry-run)")
     try:
@@ -474,7 +527,7 @@ def _prepare_and_run_update(
 
     if plan["install"]:
         _run_command(
-            build_pip_download_command(python_exe, target_requirements, target_dir),
+            build_pip_download_command(python_exe, target_requirements, target_dir, pip_network),
             label="Download target dependency wheels",
         )
     verified_targets = verify_install_artifacts(plan, target_dir)
@@ -482,7 +535,7 @@ def _prepare_and_run_update(
 
     if plan["rollback_requirements"]:
         _run_command(
-            build_pip_download_command(python_exe, rollback_requirements, rollback_dir),
+            build_pip_download_command(python_exe, rollback_requirements, rollback_dir, pip_network),
             label="Download exact rollback dependency wheels",
         )
     rollback_artifacts = verify_rollback_artifacts(
@@ -646,6 +699,7 @@ def run() -> int:
         preflight_only=args.preflight_only,
         proxy=getattr(args, "proxy", None),
         mirror=getattr(args, "mirror", None),
+        pip_network=PipNetworkConfig(proxy=getattr(args, "proxy", None)),
     )
     return 0
 

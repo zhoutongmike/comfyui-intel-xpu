@@ -15,6 +15,7 @@ from typing import Callable
 import pygit2
 
 from scripts import update_comfyui as updater
+from scripts.pip_network import PipNetworkConfig
 
 
 SOURCE_METADATA_SCHEMA_VERSION = 1
@@ -117,6 +118,7 @@ def validate_source_update_metadata(metadata: object) -> dict:
 def prepare_source_update(
     portable_root: Path | str, target_version: str,
     *, proxy: str | None = None, mirror: str | None = None,
+    pip_network: PipNetworkConfig | None = None,
 ) -> dict:
     """Fetch and preflight an official release without changing the worktree.
 
@@ -150,7 +152,8 @@ def prepare_source_update(
 
     # Fetch and ignored-path preflight happen before the Journal or worktree changes.
     target_commit = updater.obtain_release_tag(
-        repo, remote, target_version, proxy=proxy, mirror=mirror
+        repo, remote, target_version, proxy=proxy, mirror=mirror,
+        pip_network=pip_network,
     )
     updater.ensure_no_ignored_path_conflicts(
         repo, comfyui_dir, old_commit, target_commit
@@ -177,6 +180,7 @@ def prepare_source_update_read_only(
     *,
     proxy: str | None = None,
     mirror: str | None = None,
+    pip_network: PipNetworkConfig | None = None,
 ) -> tuple[dict, str]:
     """Resolve and validate a release using an isolated bare repository.
 
@@ -218,7 +222,8 @@ def prepare_source_update_read_only(
         isolated = pygit2.init_repository(str(bare_path), bare=True)
         isolated_remote = isolated.remotes.create("origin", remote.url)
         target_commit = updater.obtain_release_tag(
-            isolated, isolated_remote, target_version, proxy=proxy, mirror=mirror
+            isolated, isolated_remote, target_version, proxy=proxy, mirror=mirror,
+            pip_network=pip_network,
         )
 
         current_paths = updater.collect_tracked_paths(repo, old_commit.tree)
