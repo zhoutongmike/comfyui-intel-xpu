@@ -180,7 +180,7 @@ class PortableUpdaterOrchestrationTests(unittest.TestCase):
                 index_url="https://pypi.example/simple",
             )
 
-            def run_command(command, *, label):
+            def run_command(command, *, label, network_operation=False):
                 commands.append((command, label))
                 if label == "Resolve target ComfyUI dependencies (dry-run)":
                     report = state / "transactions"
