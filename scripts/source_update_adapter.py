@@ -114,7 +114,7 @@ def validate_source_update_metadata(metadata: object) -> dict:
     return normalized
 
 
-def prepare_source_update(portable_root: Path | str, target_version: str) -> dict:
+def prepare_source_update(\n    portable_root: Path | str, target_version: str,\n    *, proxy: str | None = None, mirror: str | None = None,\n) -> dict:
     """Fetch and preflight an official release without changing the worktree.
 
     The returned record is intended to be stored under transaction metadata
@@ -146,7 +146,7 @@ def prepare_source_update(portable_root: Path | str, target_version: str) -> dic
         raise RuntimeError(f"ComfyUI is already at v{target_version}; nothing to update.")
 
     # Fetch and ignored-path preflight happen before the Journal or worktree changes.
-    target_commit = updater.obtain_release_tag(repo, remote, target_version)
+    target_commit = updater.obtain_release_tag(\n        repo, remote, target_version, proxy=proxy, mirror=mirror\n    )
     updater.ensure_no_ignored_path_conflicts(
         repo, comfyui_dir, old_commit, target_commit
     )
