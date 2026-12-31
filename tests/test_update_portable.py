@@ -17,6 +17,34 @@ from scripts.update_portable import (
 
 
 class PortableUpdaterOrchestrationTests(unittest.TestCase):
+    def test_cli_accepts_proxy_option(self):
+        with patch.object(sys, "argv", [
+            "update_portable.py", "--portable-root", "C:/ComfyUI",
+            "--version", "0.51.0", "--proxy", "http://127.0.0.1:8080",
+        ]):
+            args = parse_args()
+        self.assertEqual(args.proxy, "http://127.0.0.1:8080")
+        self.assertIsNone(args.mirror)
+
+    def test_cli_accepts_mirror_option(self):
+        with patch.object(sys, "argv", [
+            "update_portable.py", "--portable-root", "C:/ComfyUI",
+            "--version", "0.51.0", "--mirror", "https://mirror.example/ComfyUI.git",
+        ]):
+            args = parse_args()
+        self.assertEqual(args.mirror, "https://mirror.example/ComfyUI.git")
+        self.assertIsNone(args.proxy)
+
+    def test_cli_rejects_proxy_and_mirror_together(self):
+        with patch.object(sys, "argv", [
+            "update_portable.py", "--portable-root", "C:/ComfyUI",
+            "--version", "0.51.0", "--proxy", "http://127.0.0.1:8080",
+            "--mirror", "https://mirror.example/ComfyUI.git",
+        ]):
+            with self.assertRaises(SystemExit) as caught:
+                parse_args()
+        self.assertEqual(caught.exception.code, 2)
+
     def test_cli_accepts_preflight_only_flag(self):
         with patch.object(sys, "argv", [
             "update_portable.py", "--portable-root", "C:/ComfyUI",
