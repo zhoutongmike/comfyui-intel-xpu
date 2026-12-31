@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from scripts.pip_network import PipNetworkConfig
-from scripts.update_comfyui import classify_pip_network_url
+from scripts.update_comfyui import classify_pip_network_url, sanitize_artifact_url
 from scripts.update_portable import _sanitize_pip_report, _sanitize_plan_artifact_urls
 from scripts.update_portable import _ensure_pip_connectivity
 
@@ -88,11 +88,19 @@ class PipConnectivityIntegrationTests(unittest.TestCase):
         }
         safe = _sanitize_pip_report(report)
         url = safe["install"][0]["download_info"]["url"]
-        self.assertEqual(url, "https://[REDACTED]@packages.example/files/pkg.whl?[REDACTED]#[REDACTED]")
+        self.assertEqual(url, "https://packages.example/files/pkg.whl")
         for secret in ("user", "password", "secret", "fragment"):
             self.assertNotIn(secret, url)
         self.assertEqual(report["install"][0]["download_info"]["url"].split("?")[0],
                          "https://user:password@packages.example/files/pkg.whl")
+
+    def test_artifact_url_sanitizer_keeps_host_and_path_only(self):
+        self.assertEqual(
+            sanitize_artifact_url(
+                "https://user:password@packages.example:8443/files/pkg.whl?token=secret#fragment"
+            ),
+            "https://packages.example:8443/files/pkg.whl",
+        )
 
     def test_transaction_plan_urls_are_sanitized_before_persistence(self):
         plan = {"install": [{
@@ -102,7 +110,7 @@ class PipConnectivityIntegrationTests(unittest.TestCase):
         url = plan["install"][0]["artifact_url"]
         for secret in ("user", "password", "secret", "fragment"):
             self.assertNotIn(secret, url)
-        self.assertEqual(url, "https://[REDACTED]@packages.example/pkg.whl?[REDACTED]#[REDACTED]")
+        self.assertEqual(url, "https://packages.example/pkg.whl")
 
 
 if __name__ == "__main__":
