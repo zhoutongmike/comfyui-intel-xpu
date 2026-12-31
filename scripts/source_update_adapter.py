@@ -149,7 +149,9 @@ def prepare_source_update(
         raise RuntimeError(f"ComfyUI is already at v{target_version}; nothing to update.")
 
     # Fetch and ignored-path preflight happen before the Journal or worktree changes.
-    target_commit = updater.obtain_release_tag(\n        repo, remote, target_version, proxy=proxy, mirror=mirror\n    )
+    target_commit = updater.obtain_release_tag(
+        repo, remote, target_version, proxy=proxy, mirror=mirror
+    )
     updater.ensure_no_ignored_path_conflicts(
         repo, comfyui_dir, old_commit, target_commit
     )
