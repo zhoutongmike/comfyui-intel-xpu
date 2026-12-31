@@ -88,8 +88,6 @@ class IsolatedFetchTests(unittest.TestCase):
             repo.path = str(Path(temp) / "destination.git")
             Path(repo.path, "objects").mkdir(parents=True)
             local_oid = MagicMock()
-            source_repo = MagicMock()
-            source_repo.lookup_reference.return_value.target = local_oid
             commit = MagicMock()
             repo.revparse_single.return_value.peel.return_value = commit
             completed = subprocess.CompletedProcess(
@@ -99,13 +97,13 @@ class IsolatedFetchTests(unittest.TestCase):
             )
             with patch.object(network_fetch.subprocess, "run", return_value=completed), \\
                  patch.object(network_fetch.shutil, "copytree") as copytree, \\
-                 patch.object(network_fetch.pygit2, "Repository", return_value=source_repo):
+                 patch.object(network_fetch.pygit2, "Oid", return_value=local_oid) as oid:
                 result = network_fetch.fetch_release_tag(
                     repo, "0.50.0", timeout=5, scratch_parent=temp
                 )
             self.assertIs(result, commit)
             copytree.assert_called_once()
-            source_repo.lookup_reference.assert_called_once_with("refs/tags/v0.50.0")
+            oid.assert_called_once_with(hex="a" * 40)
             repo.references.create.assert_called_once_with(
                 "refs/tags/v0.50.0", local_oid, force=True
             )
@@ -133,7 +131,7 @@ class IsolatedFetchTests(unittest.TestCase):
             with patch.object(network_fetch.subprocess, "run", return_value=completed), \\
                  patch.object(network_fetch.shutil, "copytree"), \\
                  patch.object(network_fetch.shutil, "rmtree", side_effect=flaky_rmtree), \\
-                 patch.object(network_fetch.pygit2.Oid, "__new__", return_value=MagicMock()):
+                 patch.object(network_fetch.pygit2, "Oid", return_value=MagicMock()):
                 # The test focuses on cleanup retry; the repository mock supplies
                 # the imported commit wrapper.
                 repo.revparse_single.return_value.peel.return_value = MagicMock()
