@@ -352,9 +352,17 @@ def resolve_release_tag(repo: pygit2.Repository, version: str) -> pygit2.Commit:
         raise RuntimeError(f"Tag {tag_name} does not resolve to a commit.") from exc
 
 
-def fetch_tag(remote: pygit2.Remote, version: str, proxy: str | None = None) -> None:
-    network_fetch.fetch_release_tag(
-        remote.owner, version, remote_url=remote.url, proxy=proxy
+def fetch_tag(
+    repo: pygit2.Repository,
+    remote_url: str,
+    version: str,
+    proxy: str | None = None,
+    mirror: str | None = None,
+) -> pygit2.Commit:
+    """Fetch a release tag through the isolated worker and import it locally."""
+    selected_url = resolve_mirror_remote_url(mirror) if mirror is not None else remote_url
+    return network_fetch.fetch_release_tag(
+        repo, version, remote_url=selected_url, proxy=proxy
     )
 
 
@@ -410,13 +418,9 @@ def resolve_mirror_remote_url(mirror: str) -> str:
 def _fetch_with_network_option(repo, remote, version, *, proxy=None, mirror=None):
     if proxy is not None:
         print("Testing the supplied proxy using an isolated Git fetch ...")
-        fetch_tag(remote, version, proxy=proxy)
     elif mirror is not None:
-        mirror_remote = repo.remotes.create_anonymous(resolve_mirror_remote_url(mirror))
         print("Testing the supplied GitHub mirror using an isolated Git fetch ...")
-        fetch_tag(mirror_remote, version)
-    else:
-        fetch_tag(remote, version)
+    return fetch_tag(repo, remote.url, version, proxy=proxy, mirror=mirror)
 
 
 def obtain_release_tag(repo, remote, version, *, proxy=None, mirror=None):
@@ -427,24 +431,35 @@ def obtain_release_tag(repo, remote, version, *, proxy=None, mirror=None):
         try:
             _fetch_with_network_option(repo, remote, version, proxy=proxy, mirror=mirror)
         except Exception as exc:
-            raise RuntimeError(f"Configured {mode} fetch failed: {redact_url_credentials(str(exc))}") from None
+            raise RuntimeError(
+                f"Configured {mode} fetch failed: {redact_url_credentials(str(exc))}"
+            ) from None
         return resolve_release_tag(repo, version)
+
     print(f"Fetching official release tag v{version} ...")
     try:
         _fetch_with_network_option(repo, remote, version)
     except Exception as direct_error:
-        prompt = "直连Github失败，请输入代理地址（末尾不要带/）或加速镜像地址（以/或者.git结尾)：\\n"
+        prompt = (
+            "直连 GitHub 失败，请输入代理地址（末尾不要带/）或加速镜像地址"
+            "（以/或者.git结尾）：\\n"
+        )
         while True:
             try:
                 supplied_url = input(prompt).strip()
             except EOFError:
                 supplied_url = ""
             if not supplied_url:
-                raise RuntimeError("GitHub fetch was cancelled. No source files were changed. " + redact_url_credentials(str(direct_error))) from None
+                raise RuntimeError(
+                    "GitHub fetch was cancelled. No source files were changed. "
+                    + redact_url_credentials(str(direct_error))
+                ) from None
             try:
                 mode = classify_network_url(supplied_url)
             except RuntimeError:
-                raise RuntimeError("The supplied network URL must be a valid HTTP(S) URL.") from None
+                raise RuntimeError(
+                    "The supplied network URL must be a valid HTTP(S) URL."
+                ) from None
             try:
                 if mode == "proxy":
                     _fetch_with_network_option(repo, remote, version, proxy=supplied_url)
@@ -452,11 +467,15 @@ def obtain_release_tag(repo, remote, version, *, proxy=None, mirror=None):
                     _fetch_with_network_option(repo, remote, version, mirror=supplied_url)
             except Exception as retry_error:
                 label = "proxy" if mode == "proxy" else "GitHub mirror"
-                print(f"{label} fetch failed: {redact_url_credentials(str(retry_error))}")
+                print(
+                    f"{label} fetch failed: "
+                    f"{redact_url_credentials(str(retry_error))}"
+                )
                 print("Enter another network URL, or press Enter to cancel.")
                 continue
             return resolve_release_tag(repo, version)
     return resolve_release_tag(repo, version)
+
 
 def checkout_detached(repo: pygit2.Repository, commit: pygit2.Commit) -> None:
     # checkout_tree() synchronizes the worktree and index. Keep the explicit
