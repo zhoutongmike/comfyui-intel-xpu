@@ -79,8 +79,9 @@ class IsolatedFetchTests(unittest.TestCase):
                 network_fetch.fetch_release_tag(
                     repo, "0.50.0", timeout=5, scratch_parent=temp
                 )
+            # The assertion must run before TemporaryDirectory removes temp.
+            self.assertEqual(list(Path(temp).iterdir()), [])
         repo.remotes.create_anonymous.assert_not_called()
-        self.assertEqual(list(Path(temp).iterdir()), [])
 
     def test_success_imports_only_after_worker_success(self):
         with tempfile.TemporaryDirectory() as temp:
