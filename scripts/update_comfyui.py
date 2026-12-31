@@ -383,6 +383,15 @@ def classify_network_url(value: str) -> str:
     return "proxy"
 
 
+
+def classify_pip_network_url(value: str) -> str:
+    """Classify a PyPI mirror by its trailing slash; .git is not a pip index."""
+    if not valid_http_url(value):
+        raise RuntimeError("The supplied network URL must be a valid HTTP(S) URL.")
+    return "index" if urlparse(value).path.endswith("/") else "proxy"
+
+
+
 def redact_url_credentials(message: str) -> str:
     """Remove URL user-info, query values, and fragments from error text."""
     redacted = re.sub(

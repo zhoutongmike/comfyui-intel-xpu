@@ -7,6 +7,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from scripts.pip_network import PipNetworkConfig
+from scripts.update_comfyui import classify_pip_network_url
+from scripts.update_portable import _sanitize_pip_report, _sanitize_plan_artifact_urls
 from scripts.update_portable import _ensure_pip_connectivity
 
 
@@ -69,6 +71,38 @@ class PipConnectivityIntegrationTests(unittest.TestCase):
                 _ensure_pip_connectivity(Path("python.exe"), network)
         self.assertNotIn("secret", output.getvalue())
         self.assertNotIn("user@", output.getvalue())
+
+    def test_pip_url_classifier_does_not_treat_git_urls_as_indexes(self):
+        self.assertEqual(classify_pip_network_url("https://proxy.example:8080"), "proxy")
+        self.assertEqual(classify_pip_network_url("https://mirror.example/simple/"), "index")
+        self.assertEqual(classify_pip_network_url("https://proxy.example/repo.git"), "proxy")
+
+    def test_pip_report_sanitization_removes_url_secrets_without_changing_path(self):
+        report = {
+            "install": [{
+                "download_info": {
+                    "url": "https://user:password@packages.example/files/pkg.whl?token=secret#fragment",
+                    "archive_info": {"hashes": {"sha256": "a" * 64}},
+                }
+            }]
+        }
+        safe = _sanitize_pip_report(report)
+        url = safe["install"][0]["download_info"]["url"]
+        self.assertEqual(url, "https://[REDACTED]@packages.example/files/pkg.whl?[REDACTED]#[REDACTED]")
+        for secret in ("user", "password", "secret", "fragment"):
+            self.assertNotIn(secret, url)
+        self.assertEqual(report["install"][0]["download_info"]["url"].split("?")[0],
+                         "https://user:password@packages.example/files/pkg.whl")
+
+    def test_transaction_plan_urls_are_sanitized_before_persistence(self):
+        plan = {"install": [{
+            "artifact_url": "https://user:password@packages.example/pkg.whl?token=secret#fragment"
+        }]}
+        _sanitize_plan_artifact_urls(plan)
+        url = plan["install"][0]["artifact_url"]
+        for secret in ("user", "password", "secret", "fragment"):
+            self.assertNotIn(secret, url)
+        self.assertEqual(url, "https://[REDACTED]@packages.example/pkg.whl?[REDACTED]#[REDACTED]")
 
 
 if __name__ == "__main__":

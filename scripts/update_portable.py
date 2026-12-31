@@ -43,7 +43,7 @@ from scripts.source_update_adapter import (
 )
 from scripts.transaction_coordinator import recover_transaction, run_transaction
 from scripts.pip_network import PipNetworkConfig
-from scripts.update_comfyui import classify_network_url, redact_url_credentials
+from scripts.update_comfyui import classify_pip_network_url, redact_url_credentials
 from scripts.transaction_preparation import (
     build_pip_connectivity_command,
     build_pip_download_command,
@@ -406,7 +406,7 @@ def _ensure_pip_connectivity(
         if not supplied_url:
             raise RuntimeError("PyPI connectivity configuration was cancelled.") from None
         try:
-            mode = classify_network_url(supplied_url)
+            mode = classify_pip_network_url(supplied_url)
         except RuntimeError:
             print("请输入有效的 HTTP(S) 代理或 PyPI 镜像 URL。")
             continue
@@ -420,6 +420,45 @@ def _ensure_pip_connectivity(
         except RuntimeError as exc:
             print("PyPI connectivity test failed: " + redact_url_credentials(str(exc)))
             print("Enter another proxy or PyPI mirror URL, or press Enter to cancel.")
+
+
+def _sanitize_pip_report(report: dict) -> dict:
+    """Return a report copy with credential-bearing artifact URLs redacted."""
+    sanitized = dict(report)
+    install = []
+    for entry in report.get("install", []):
+        if not isinstance(entry, dict):
+            install.append(entry)
+            continue
+        safe_entry = dict(entry)
+        download_info = safe_entry.get("download_info")
+        if isinstance(download_info, dict):
+            safe_download_info = dict(download_info)
+            url = safe_download_info.get("url")
+            if isinstance(url, str):
+                safe_download_info["url"] = redact_url_credentials(url)
+            safe_entry["download_info"] = safe_download_info
+        install.append(safe_entry)
+    sanitized["install"] = install
+    return sanitized
+
+
+def _sanitize_plan_artifact_urls(plan: dict) -> None:
+    """Remove URL user-info, query strings, and fragments before persistence."""
+    for item in plan.get("install", []):
+        url = item.get("artifact_url")
+        if isinstance(url, str):
+            item["artifact_url"] = redact_url_credentials(url)
+
+
+def _remove_temporary_requirement_file(path: Path) -> None:
+    """Remove the credential-bearing target requirement file after pip use."""
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as exc:
+        raise RuntimeError(
+            "Could not remove the temporary target artifact requirement file."
+        ) from exc
 
 
 def _prepare_and_run_update(
@@ -495,8 +534,19 @@ def _prepare_and_run_update(
     _run_command(dry_run, label="Resolve target ComfyUI dependencies (dry-run)")
     try:
         report = json.loads(report_path.read_text(encoding="utf-8"))
+        if not isinstance(report, dict):
+            raise json.JSONDecodeError("pip report root must be an object", "", 0)
+        safe_report = _sanitize_pip_report(report)
+        report_path.write_text(
+            json.dumps(safe_report, indent=2, sort_keys=True) + "\\n",
+            encoding="utf-8",
+        )
     except (OSError, json.JSONDecodeError) as exc:
-        raise RuntimeError(f"pip did not produce a valid install report: {report_path}") from exc
+        try:
+            report_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise RuntimeError("pip did not produce a valid, safely stored install report.") from exc
 
     plan = build_transaction_plan_from_environment(
         report,
@@ -508,7 +558,10 @@ def _prepare_and_run_update(
             "schema_version": 1, "mode": "preflight-only", "result": "blocked",
             "source": {"current_version": source_record["old_version"], "target_version": source_record["target_version"], "current_commit": source_record["old_commit"], "target_commit": source_record["target_commit"]},
             "installed_versions": plan.get("installed_versions", {}),
-            "planned_install": plan.get("install", []),
+            "planned_install": [
+                {**item, "artifact_url": redact_url_credentials(item["artifact_url"])}
+                for item in plan.get("install", [])
+            ],
             "rollback_blockers": sorted(plan["rollback_blockers"]),
             "target_wheels_verified": 0, "rollback_wheels_verified": 0,
             "note": "No source checkout or Python package installation was performed.",
@@ -526,11 +579,20 @@ def _prepare_and_run_update(
     target_dir.mkdir(parents=True, exist_ok=True)
     rollback_dir.mkdir(parents=True, exist_ok=True)
 
-    if plan["install"]:
-        _run_command(
-            build_pip_download_command(python_exe, target_requirements, target_dir, pip_network),
-            label="Download target dependency wheels",
-        )
+    try:
+        if plan["install"]:
+            _run_command(
+                build_pip_download_command(
+                    python_exe, target_requirements, target_dir, pip_network
+                ),
+                label="Download target dependency wheels",
+            )
+    finally:
+        # The exact report URLs are needed only until the target wheels have
+        # been downloaded. Never carry credential-bearing URLs into the journal.
+        _sanitize_plan_artifact_urls(plan)
+        _remove_temporary_requirement_file(target_requirements)
+
     verified_targets = verify_install_artifacts(plan, target_dir)
     print(f"Verified target wheels: {len(verified_targets)}")
 
