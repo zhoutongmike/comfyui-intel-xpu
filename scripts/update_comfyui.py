@@ -440,9 +440,10 @@ def obtain_release_tag(repo, remote, version, *, proxy=None, mirror=None):
     try:
         _fetch_with_network_option(repo, remote, version)
     except Exception as direct_error:
+        # ASCII-only for compatibility with legacy Windows console code pages.
         prompt = (
-            "直连 GitHub 失败，请输入代理地址（末尾不要带/）或加速镜像地址"
-            "（以/或者.git结尾）：\\n"
+            "Direct GitHub fetch failed. Enter a proxy URL (no trailing slash) "
+            "or mirror URL (ending in / or .git), or press Enter to cancel: "
         )
         while True:
             try:
