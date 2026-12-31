@@ -146,7 +146,7 @@ class IsolatedFetchTests(unittest.TestCase):
             stale = Path(temp) / f"{network_fetch.SCRATCH_PREFIX}stale"
             stale.mkdir()
             (stale / network_fetch.SCRATCH_MARKER).write_text(
-                network_fetch.SCRATCH_MARKER_CONTENT, encoding="utf-8"
+                network_fetch._scratch_marker_content(), encoding="utf-8"
             )
             (stale / "leftover.txt").write_text("leftover", encoding="utf-8")
 
@@ -181,7 +181,7 @@ class IsolatedFetchTests(unittest.TestCase):
             stale = Path(temp) / f"{network_fetch.SCRATCH_PREFIX}locked"
             stale.mkdir()
             (stale / network_fetch.SCRATCH_MARKER).write_text(
-                network_fetch.SCRATCH_MARKER_CONTENT, encoding="utf-8"
+                network_fetch._scratch_marker_content(), encoding="utf-8"
             )
             real_rmtree = network_fetch.shutil.rmtree
             calls = {"count": 0}
@@ -192,12 +192,27 @@ class IsolatedFetchTests(unittest.TestCase):
                     raise PermissionError("sharing violation")
                 return real_rmtree(path)
 
-            with patch.object(network_fetch.shutil, "rmtree", side_effect=flaky_rmtree):
+            with patch.object(network_fetch.os, "kill", side_effect=ProcessLookupError), \\
+                 patch.object(network_fetch.shutil, "rmtree", side_effect=flaky_rmtree):
                 cleaned, retained = network_fetch.cleanup_stale_scratch_directories(temp)
 
             self.assertEqual((cleaned, retained), (1, 0))
             self.assertEqual(calls["count"], 2)
             self.assertFalse(stale.exists())
+
+    def test_stale_cleanup_preserves_directory_owned_by_live_process(self):
+        with tempfile.TemporaryDirectory() as temp:
+            active = Path(temp) / f"{network_fetch.SCRATCH_PREFIX}active"
+            active.mkdir()
+            (active / network_fetch.SCRATCH_MARKER).write_text(
+                network_fetch._scratch_marker_content(), encoding="utf-8"
+            )
+
+            with patch.object(network_fetch.os, "kill", return_value=None):
+                cleaned, retained = network_fetch.cleanup_stale_scratch_directories(temp)
+
+            self.assertEqual((cleaned, retained), (0, 0))
+            self.assertTrue(active.is_dir())
 
     def test_fetch_tag_delegates_to_isolated_worker(self):
         repo = MagicMock()
