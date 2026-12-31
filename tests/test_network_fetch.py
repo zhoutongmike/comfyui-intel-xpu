@@ -150,13 +150,12 @@ class IsolatedFetchTests(unittest.TestCase):
             )
             (stale / "leftover.txt").write_text("leftover", encoding="utf-8")
 
-            with (
-                patch.object(network_fetch.os, "kill", side_effect=ProcessLookupError),
-                patch.object(network_fetch.shutil, "rmtree", side_effect=flaky_rmtree),
-            ):
+            with patch.object(network_fetch.os, "kill", side_effect=ProcessLookupError):
+                cleaned, retained = network_fetch.cleanup_stale_scratch_directories(temp)
 
             self.assertEqual((cleaned, retained), (1, 0))
             self.assertFalse(stale.exists())
+
 
     def test_stale_cleanup_rejects_unmarked_and_wrong_marker_directories(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -195,8 +194,10 @@ class IsolatedFetchTests(unittest.TestCase):
                     raise PermissionError("sharing violation")
                 return real_rmtree(path)
 
-            with patch.object(network_fetch.os, "kill", side_effect=ProcessLookupError), \\
-                 patch.object(network_fetch.shutil, "rmtree", side_effect=flaky_rmtree):
+            with (
+                patch.object(network_fetch.os, "kill", side_effect=ProcessLookupError),
+                patch.object(network_fetch.shutil, "rmtree", side_effect=flaky_rmtree),
+            ):
                 cleaned, retained = network_fetch.cleanup_stale_scratch_directories(temp)
 
             self.assertEqual((cleaned, retained), (1, 0))
