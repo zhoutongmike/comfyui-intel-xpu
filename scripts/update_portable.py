@@ -534,41 +534,14 @@ def _prepare_source_stage(
         requirements_text = _target_requirements_text(comfyui_dir, source_record)
     return source_record, requirements_text
 
-def _prepare_and_run_update(
-    portable_root: Path,
-    python_exe: Path,
-    comfyui_dir: Path,
-    target_version: str,
-    manifest_path: Path,
-    manifest: dict,
-    state_dir: Path,
-    baseline_path: Path,
-    *,
-    preflight_only: bool = False,
-    proxy: str | None = None,
-    mirror: str | None = None,
-    pip_network: PipNetworkConfig | None = None,
-) -> None:
-    pip_network = pip_network or PipNetworkConfig()
-    print(f"Current Portable Python: {python_exe}")
-    print(f"ComfyUI target release: v{target_version}")
-
-    old_payload = read_managed_artifact_baseline_payload(baseline_path)
-    managed_baseline = (
-        load_managed_artifact_baseline(baseline_path)
-        if old_payload is not None
-        else {}
-    )
-
-    source_record, requirements_text = _prepare_source_stage(
-        portable_root, comfyui_dir, target_version, state_dir,
-        preflight_only=preflight_only, proxy=proxy, mirror=mirror,
-        pip_network=pip_network,
-    )
-    print(
-        "Source preflight complete: "
-        f"v{source_record['old_version']} -> v{source_record['target_version']}"
-    )
+@contextmanager
+def _prepare_dependency_stage(
+    python_exe: Path, target_version: str, manifest_path: Path, manifest: dict,
+    state_dir: Path, source_record: dict, requirements_text: str,
+    managed_baseline: dict, *, preflight_only: bool,
+    pip_network: PipNetworkConfig,
+):
+    """Prepare and verify dependency artifacts, keeping owned resources alive through execution."""
     transaction_id = (
         datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         + f"-{source_record['target_version'].replace('.', '-')}"
@@ -578,14 +551,11 @@ def _prepare_and_run_update(
     target_dir = transaction_dir / "target-wheels"
     rollback_dir = transaction_dir / "rollback-wheels"
     report_path = transaction_dir / "pip-install-report.json"
-    _ensure_pip_connectivity(python_exe, pip_network)
-
     with _owned_transaction_preparation(
-        transaction_dir,
-        transaction_dir / "journal.json",
+        transaction_dir, transaction_dir / "journal.json",
         preflight_only=preflight_only,
     ):
-
+        _ensure_pip_connectivity(python_exe, pip_network)
         filtered_requirements, constraints_file, removed = write_requirement_plan(
             requirements_text,
             manifest_path,
@@ -632,6 +602,7 @@ def _prepare_and_run_update(
             report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
             print("Preflight blocked by missing exact rollback provenance: " + ", ".join(report["rollback_blockers"]))
             print(f"Preflight report: {report_path}")
+            yield {"preflight_only": True}
             return
         validate_preparation_plan(plan, manifest)
 
@@ -693,8 +664,66 @@ def _prepare_and_run_update(
             report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
             print("Preflight result: READY")
             print(f"Preflight report: {report_path}")
+            yield {"preflight_only": True}
             return
+        yield {
+            "preflight_only": False,
+            "transaction_dir": transaction_dir,
+            "target_dir": target_dir,
+            "rollback_dir": rollback_dir,
+            "rollback_requirements": rollback_requirements,
+            "rollback_artifacts": rollback_artifacts,
+            "plan": plan,
+        }
 
+def _prepare_and_run_update(
+    portable_root: Path,
+    python_exe: Path,
+    comfyui_dir: Path,
+    target_version: str,
+    manifest_path: Path,
+    manifest: dict,
+    state_dir: Path,
+    baseline_path: Path,
+    *,
+    preflight_only: bool = False,
+    proxy: str | None = None,
+    mirror: str | None = None,
+    pip_network: PipNetworkConfig | None = None,
+) -> None:
+    pip_network = pip_network or PipNetworkConfig()
+    print(f"Current Portable Python: {python_exe}")
+    print(f"ComfyUI target release: v{target_version}")
+
+    old_payload = read_managed_artifact_baseline_payload(baseline_path)
+    managed_baseline = (
+        load_managed_artifact_baseline(baseline_path)
+        if old_payload is not None
+        else {}
+    )
+
+    source_record, requirements_text = _prepare_source_stage(
+        portable_root, comfyui_dir, target_version, state_dir,
+        preflight_only=preflight_only, proxy=proxy, mirror=mirror,
+        pip_network=pip_network,
+    )
+    print(
+        "Source preflight complete: "
+        f"v{source_record['old_version']} -> v{source_record['target_version']}"
+    )
+    with _prepare_dependency_stage(
+        python_exe, target_version, manifest_path, manifest, state_dir,
+        source_record, requirements_text, managed_baseline,
+        preflight_only=preflight_only, pip_network=pip_network,
+    ) as prepared:
+        if prepared["preflight_only"]:
+            return
+        transaction_dir = prepared["transaction_dir"]
+        target_dir = prepared["target_dir"]
+        rollback_dir = prepared["rollback_dir"]
+        rollback_requirements = prepared["rollback_requirements"]
+        rollback_artifacts = prepared["rollback_artifacts"]
+        plan = prepared["plan"]
         source_ops = build_source_update_operations(
             source_record,
             expected_portable_root=portable_root,
