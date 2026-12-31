@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import os
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
@@ -8,6 +9,10 @@ import pygit2
 
 from scripts.source_update_adapter import (
     _cleanup_owned_preflight_scratch,
+    _cleanup_preflight_resources,
+    _read_preflight_owner_pid,
+    _write_preflight_marker,
+    cleanup_stale_preflight_scratch,
     SOURCE_METADATA_SCHEMA_VERSION,
     build_source_update_operations,
     validate_source_update_metadata,
@@ -164,28 +169,238 @@ class SourceUpdateAdapterTests(unittest.TestCase):
             mocks["rollback"].assert_not_called()
 
 
+    def test_preflight_marker_rejects_boolean_version(self):
+        with tempfile.TemporaryDirectory() as directory:
+            scratch = Path(directory) / ".preflight-git-marker"
+            scratch.mkdir()
+            marker = scratch / ".comfyui-updater-preflight-owned"
+            marker.write_text(
+                '{"version": true, "owner_pid": 123}',
+                encoding="utf-8",
+            )
+
+            self.assertIsNone(_read_preflight_owner_pid(scratch))
+
+    def test_preflight_cleanup_preserves_scratch_when_repository_free_fails(self):
+        isolated = MagicMock()
+        isolated.free.side_effect = RuntimeError("simulated libgit2 release failure")
+        scratch = Path("unused-preflight-scratch")
+
+        with patch("scripts.source_update_adapter._cleanup_owned_preflight_scratch") as remove, \
+             patch("builtins.print") as output:
+            _cleanup_preflight_resources(
+                isolated,
+                scratch,
+                MagicMock(name="collect"),
+            )
+
+        isolated.free.assert_called_once_with()
+        remove.assert_not_called()
+        output.assert_called_once()
+        self.assertIn("preserved", output.call_args.args[0])
+
+    def test_preflight_cleanup_preserves_scratch_after_success(self):
+        isolated = MagicMock()
+        scratch = Path("unused-preflight-scratch")
+        collect = MagicMock()
+
+        with patch("scripts.source_update_adapter._cleanup_owned_preflight_scratch") as remove:
+            _cleanup_preflight_resources(
+                isolated,
+                scratch,
+                collect,
+                preserve_scratch=True,
+            )
+
+        isolated.free.assert_called_once_with()
+        collect.assert_called_once_with()
+        remove.assert_not_called()
+
+    def test_preflight_cleanup_continues_when_garbage_collection_fails(self):
+        isolated = MagicMock()
+        scratch = Path("unused-preflight-scratch")
+        collect = MagicMock(side_effect=RuntimeError("simulated gc failure"))
+
+        with patch("scripts.source_update_adapter._cleanup_owned_preflight_scratch") as remove, \
+             patch("builtins.print") as output:
+            _cleanup_preflight_resources(isolated, scratch, collect)
+
+        isolated.free.assert_called_once_with()
+        collect.assert_called_once_with()
+        remove.assert_called_once_with(scratch)
+        output.assert_called_once()
+
     def test_preflight_scratch_cleanup_removes_only_the_owned_directory(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             owned = root / ".preflight-git-owned"
             owned.mkdir()
             (owned / "objects.git").mkdir()
-            unrelated = root / ".preflight-git-unrelated"
+            _write_preflight_marker(owned, os.getpid())
+
+            unrelated = root / "unrelated-directory"
             unrelated.mkdir()
+
             _cleanup_owned_preflight_scratch(owned)
+
             self.assertFalse(owned.exists())
             self.assertTrue(unrelated.is_dir())
+
+    def test_preflight_scratch_cleanup_preserves_directory_with_different_owner(self):
+        with tempfile.TemporaryDirectory() as directory:
+            owned = Path(directory) / ".preflight-git-owned"
+            owned.mkdir()
+            _write_preflight_marker(owned, os.getpid() + 100000)
+
+            with patch("builtins.print") as output:
+                _cleanup_owned_preflight_scratch(owned)
+
+            output.assert_called_once()
+            self.assertTrue(owned.is_dir())
 
     def test_preflight_scratch_cleanup_warns_and_leaves_locked_directory(self):
         with tempfile.TemporaryDirectory() as directory:
             owned = Path(directory) / ".preflight-git-owned"
             owned.mkdir()
-            with patch("shutil.rmtree", side_effect=PermissionError("locked")), \
-                 patch("builtins.print") as output:
+            _write_preflight_marker(owned, os.getpid())
+
+            with patch(
+                "scripts.network_fetch._remove_scratch_directory",
+                return_value=PermissionError("locked"),
+            ) as remove, patch("builtins.print") as output:
                 _cleanup_owned_preflight_scratch(owned)
+
+            remove.assert_called_once_with(owned)
             output.assert_called_once()
             self.assertTrue(owned.is_dir())
 
+    def test_stale_preflight_cleanup_removes_directory_owned_by_exited_process(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stale = root / ".preflight-git-stale"
+            stale.mkdir()
+            _write_preflight_marker(stale, 123456)
+
+            with patch(
+                "scripts.network_fetch._process_is_alive",
+                return_value=False,
+            ) as is_alive:
+                removed, preserved = cleanup_stale_preflight_scratch(root)
+
+            is_alive.assert_called_once_with(123456)
+            self.assertEqual((removed, preserved), (1, 0))
+            self.assertFalse(stale.exists())
+
+    def test_stale_preflight_cleanup_preserves_live_and_unknown_processes(self):
+        for process_state in (True, None):
+            with self.subTest(process_state=process_state):
+                with tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    candidate = root / ".preflight-git-candidate"
+                    candidate.mkdir()
+                    _write_preflight_marker(candidate, 123456)
+
+                    with patch(
+                        "scripts.network_fetch._process_is_alive",
+                        return_value=process_state,
+                    ):
+                        removed, preserved = cleanup_stale_preflight_scratch(root)
+
+                    self.assertEqual((removed, preserved), (0, 1))
+                    self.assertTrue(candidate.is_dir())
+
+    def test_stale_preflight_cleanup_preserves_missing_or_malformed_markers(self):
+        for marker_content in (
+            None,
+            "not-json",
+            '{"version": 1, "owner_pid": 0}',
+            '{"version": true, "owner_pid": 123}',
+        ):
+            with self.subTest(marker_content=marker_content):
+                with tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    candidate = root / ".preflight-git-candidate"
+                    candidate.mkdir()
+
+                    if marker_content is not None:
+                        (candidate / ".comfyui-updater-preflight-owned").write_text(
+                            marker_content,
+                            encoding="utf-8",
+                        )
+
+                    with patch(
+                        "scripts.network_fetch._process_is_alive"
+                    ) as is_alive:
+                        removed, preserved = cleanup_stale_preflight_scratch(root)
+
+                    is_alive.assert_not_called()
+                    self.assertEqual((removed, preserved), (0, 1))
+                    self.assertTrue(candidate.is_dir())
+
+    def test_stale_preflight_cleanup_ignores_unrelated_directory_names(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            unrelated = root / "not-a-preflight-directory"
+            unrelated.mkdir()
+            _write_preflight_marker(unrelated, 123456)
+
+            with patch(
+                "scripts.network_fetch._process_is_alive"
+            ) as is_alive:
+                removed, preserved = cleanup_stale_preflight_scratch(root)
+
+            is_alive.assert_not_called()
+            self.assertEqual((removed, preserved), (0, 0))
+            self.assertTrue(unrelated.is_dir())
+
+    def test_stale_preflight_cleanup_preserves_directory_when_removal_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stale = root / ".preflight-git-locked"
+            stale.mkdir()
+            _write_preflight_marker(stale, 123456)
+
+            with patch(
+                "scripts.network_fetch._process_is_alive",
+                return_value=False,
+            ), patch(
+                "scripts.network_fetch._remove_scratch_directory",
+                return_value=PermissionError("locked"),
+            ) as remove, patch("builtins.print") as output:
+                removed, preserved = cleanup_stale_preflight_scratch(root)
+
+            remove.assert_called_once_with(stale)
+            output.assert_called_once()
+            self.assertEqual((removed, preserved), (0, 1))
+            self.assertTrue(stale.is_dir())
+
+
+
+    def test_preflight_marker_cleanup_does_not_mask_original_write_error(self):
+        marker_error = OSError("original atomic marker write failure")
+        cleanup_error = PermissionError("temporary marker is locked")
+
+        with tempfile.TemporaryDirectory() as directory:
+            scratch = Path(directory) / ".preflight-git-marker"
+            scratch.mkdir()
+
+            with (
+                patch(
+                    "scripts.source_update_adapter.os.replace",
+                    side_effect=marker_error,
+                ),
+                patch(
+                    "scripts.source_update_adapter.os.unlink",
+                    side_effect=cleanup_error,
+                ),
+                patch("builtins.print") as output,
+            ):
+                with self.assertRaises(OSError) as caught:
+                    _write_preflight_marker(scratch, os.getpid())
+
+            self.assertIs(caught.exception, marker_error)
+            output.assert_called_once()
+            self.assertIn("temporary preflight ownership marker", output.call_args.args[0])
 
 
 if __name__ == "__main__":

@@ -6,6 +6,9 @@ from that record. It does not execute pip or invoke the transaction coordinator.
 
 from __future__ import annotations
 
+import json
+import os
+import tempfile
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -174,20 +177,178 @@ def prepare_source_update(
 
 
 
-def _cleanup_owned_preflight_scratch(scratch: Path) -> None:
-    """Best-effort cleanup of the exact scratch directory created by this call."""
-    import shutil
+_PREFLIGHT_MARKER_NAME = ".comfyui-updater-preflight-owned"
+_PREFLIGHT_MARKER_VERSION = 1
+_PREFLIGHT_SCRATCH_PREFIX = ".preflight-git-"
 
+
+def _preflight_marker_path(scratch: Path) -> Path:
+    return scratch / _PREFLIGHT_MARKER_NAME
+
+
+def _write_preflight_marker(scratch: Path, owner_pid: int) -> None:
+    """Atomically record the process that owns this preflight scratch directory."""
+    marker = _preflight_marker_path(scratch)
+    fd, temporary_name = tempfile.mkstemp(
+        prefix=_PREFLIGHT_MARKER_NAME + ".",
+        suffix=".tmp",
+        dir=str(scratch),
+    )
     try:
-        shutil.rmtree(scratch)
-    except FileNotFoundError:
-        pass
-    except OSError as exc:
-        # libgit2 may briefly retain Windows pack/index handles after free().
-        # Keep the directory rather than turning a successful preflight into a failure.
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
+            json.dump(
+                {"version": _PREFLIGHT_MARKER_VERSION, "owner_pid": owner_pid},
+                stream,
+                sort_keys=True,
+            )
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary_name, marker)
+    finally:
+        try:
+            os.unlink(temporary_name)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            print(
+                "Warning: temporary preflight ownership marker could not be "
+                f"removed: {temporary_name} ({exc})"
+            )
+
+
+def _read_preflight_owner_pid(scratch: Path) -> int | None:
+    marker = _preflight_marker_path(scratch)
+    try:
+        if marker.is_symlink() or not marker.is_file():
+            return None
+        payload = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError, TypeError):
+        return None
+
+    if not isinstance(payload, dict):
+        return None
+    version = payload.get("version")
+    if type(version) is not int or version != _PREFLIGHT_MARKER_VERSION:
+        return None
+    pid = payload.get("owner_pid")
+    if type(pid) is not int or pid <= 0:
+        return None
+    return pid
+
+
+def _cleanup_owned_preflight_scratch(scratch: Path) -> None:
+    """Clean only a scratch directory whose marker identifies this process."""
+    if _read_preflight_owner_pid(scratch) != os.getpid():
+        print(
+            "Warning: updater-owned Git preflight directory has no valid "
+            f"current-process ownership marker; leaving it for later cleanup: {scratch}"
+        )
+        return
+
+    from scripts.network_fetch import _remove_scratch_directory
+
+    error = _remove_scratch_directory(scratch)
+    if error is not None:
         print(
             "Warning: could not clean this updater-owned Git preflight directory; "
-            f"it will be left for later cleanup: {scratch} ({exc})"
+            f"it will be left for later cleanup: {scratch} ({error})"
+        )
+
+
+def cleanup_stale_preflight_scratch(parent: str | Path) -> tuple[int, int]:
+    """Remove marked preflight scratch directories owned by exited processes."""
+    from scripts.network_fetch import (
+        _process_is_alive,
+        _remove_scratch_directory,
+    )
+
+    parent = Path(parent).expanduser().resolve()
+    if not parent.is_dir():
+        return 0, 0
+
+    removed = 0
+    preserved = 0
+
+    try:
+        candidates = list(parent.iterdir())
+    except OSError:
+        return 0, 0
+
+    for candidate in candidates:
+        try:
+            if not candidate.name.startswith(_PREFLIGHT_SCRATCH_PREFIX):
+                continue
+            if candidate.is_symlink() or not candidate.is_dir():
+                preserved += 1
+                continue
+            if candidate.resolve().parent != parent:
+                preserved += 1
+                continue
+
+            owner_pid = _read_preflight_owner_pid(candidate)
+            if owner_pid is None:
+                preserved += 1
+                continue
+
+            if _process_is_alive(owner_pid) is not False:
+                preserved += 1
+                continue
+
+            error = _remove_scratch_directory(candidate)
+            if error is None:
+                removed += 1
+            else:
+                preserved += 1
+                print(
+                    "Warning: stale updater-owned Git preflight directory "
+                    f"could not be removed and will be retried later: {candidate} ({error})"
+                )
+        except OSError:
+            preserved += 1
+
+    return removed, preserved
+
+
+
+
+def _cleanup_preflight_resources(
+    isolated,
+    scratch: Path,
+    collect,
+    *,
+    preserve_scratch: bool = False,
+) -> None:
+    """Release preflight resources and optionally retain the isolated database."""
+    if isolated is not None:
+        try:
+            isolated.free()
+        except Exception as exc:
+            print(
+                "Warning: could not explicitly release the isolated Git "
+                f"repository; its scratch directory will be preserved for "
+                f"later cleanup: {exc}"
+            )
+            return
+
+    try:
+        collect()
+    except Exception as exc:
+        print(
+            "Warning: garbage collection after Git preflight failed; "
+            f"scratch cleanup will still be attempted: {exc}"
+        )
+
+    if preserve_scratch:
+        return
+
+    try:
+        _cleanup_owned_preflight_scratch(scratch)
+    except Exception as exc:
+        print(
+            "Warning: unexpected error while cleaning updater-owned Git "
+            f"preflight directory; it will be left for later cleanup: "
+            f"{scratch} ({exc})"
         )
 
 
@@ -231,11 +392,34 @@ def prepare_source_update_read_only(
     if scratch == comfyui_dir or comfyui_dir in scratch.parents:
         raise RuntimeError("Preflight Git scratch directory must be outside the ComfyUI worktree.")
     scratch.mkdir(parents=True, exist_ok=False)
+    try:
+        _write_preflight_marker(scratch, os.getpid())
+    except Exception:
+        # Preserve the marker initialization error. Cleanup is best-effort.
+        try:
+            from scripts.network_fetch import _remove_scratch_directory
+
+            cleanup_error = _remove_scratch_directory(scratch)
+            if cleanup_error is not None:
+                print(
+                    "Warning: incomplete updater-owned Git preflight directory "
+                    f"could not be removed; it will be left for later cleanup: "
+                    f"{scratch} ({cleanup_error})"
+                )
+        except Exception as cleanup_exc:
+            print(
+                "Warning: cleanup of incomplete updater-owned Git preflight "
+                f"directory failed; it will be left for later cleanup: "
+                f"{scratch} ({cleanup_exc})"
+            )
+        raise
+
     bare_path = scratch / "objects.git"
     isolated = None
     isolated_remote = None
     target_commit = None
     requirements_blob = None
+    preflight_succeeded = False
     try:
         isolated = pygit2.init_repository(str(bare_path), bare=True)
         isolated_remote = isolated.remotes.create("origin", remote.url)
@@ -284,7 +468,9 @@ def prepare_source_update_read_only(
             "target_version": target_version,
             "backup_branch": _choose_backup_branch_name(repo),
         }
-        return validate_source_update_metadata(metadata), requirements_text
+        validated_metadata = validate_source_update_metadata(metadata)
+        preflight_succeeded = True
+        return validated_metadata, requirements_text
     finally:
         # Keep the isolated object database inside the updater state directory.
         # Windows/libgit2 may retain pack-index handles beyond Python wrapper
@@ -293,11 +479,13 @@ def prepare_source_update_read_only(
         requirements_blob = None
         target_commit = None
         isolated_remote = None
-        if isolated is not None:
-            isolated.free()
+        _cleanup_preflight_resources(
+            isolated,
+            scratch,
+            gc.collect,
+            preserve_scratch=preflight_succeeded,
+        )
         isolated = None
-        gc.collect()
-        _cleanup_owned_preflight_scratch(scratch)
 
 
 def _open_repository(

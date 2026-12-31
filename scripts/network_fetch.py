@@ -10,6 +10,7 @@ import gc
 import json
 import os
 from pathlib import Path
+import stat
 import shutil
 import subprocess
 import sys
@@ -26,11 +27,47 @@ FETCH_TIMEOUT_SECONDS = 180
 OFFICIAL_REPOSITORY_URL = "https://github.com/Comfy-Org/ComfyUI.git"
 SCRATCH_PREFIX = "comfyui-git-fetch-"
 SCRATCH_MARKER = ".comfyui-updater-owned"
-SCRATCH_MARKER_VERSION = 1
+SCRATCH_MARKER_VERSION = 2
 
 
-def _scratch_marker_content() -> str:
-    return json.dumps({"version": SCRATCH_MARKER_VERSION, "pid": os.getpid()})
+
+def _scratch_marker_content(
+    owner_pid: int | None = None,
+    worker_pid: int | None = None,
+) -> str:
+    return json.dumps({
+        "version": SCRATCH_MARKER_VERSION,
+        "owner_pid": os.getpid() if owner_pid is None else owner_pid,
+        "worker_pid": worker_pid,
+    })
+
+
+def _write_scratch_marker(
+    marker: Path,
+    *,
+    owner_pid: int,
+    worker_pid: int | None,
+) -> None:
+    """Atomically publish scratch ownership information."""
+    temporary = marker.with_name(f"{marker.name}.tmp-{os.getpid()}")
+    try:
+        with temporary.open("w", encoding="utf-8", newline="\n") as stream:
+            stream.write(_scratch_marker_content(owner_pid, worker_pid))
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, marker)
+    finally:
+        try:
+            temporary.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            print(
+                "WARNING: temporary Git scratch marker could not be removed: "
+                f"{temporary} ({exc})",
+                file=sys.stderr,
+            )
+
 
 
 def redact_error(message: str) -> str:
@@ -78,13 +115,34 @@ def _worker_main(argv: list[str]) -> int:
 
 
 def _remove_scratch_directory(path: Path, *, attempts: int = 6) -> OSError | None:
-    """Remove one updater-owned scratch directory with transient-lock retries."""
+    """Remove updater-owned scratch, handling Windows read-only files safely."""
     import time
+
+    root = Path(path).resolve()
+
+    def handle_remove_error(function, failed_path, exc_info):
+        error = exc_info[1]
+        if os.name != "nt" or not isinstance(error, PermissionError):
+            raise error
+
+        target = Path(failed_path)
+        if target.is_symlink():
+            raise error
+
+        try:
+            target.resolve().relative_to(root)
+        except (OSError, ValueError):
+            raise error
+
+        # On Windows, Git/libgit2 pack files may carry the read-only bit.
+        # Change attributes only inside this updater-owned scratch directory.
+        os.chmod(target, stat.S_IWRITE)
+        function(failed_path)
 
     cleanup_error = None
     for attempt in range(attempts):
         try:
-            shutil.rmtree(path)
+            shutil.rmtree(path, onerror=handle_remove_error)
             return None
         except FileNotFoundError:
             return None
@@ -144,14 +202,14 @@ def _process_is_alive(pid: int) -> bool | None:
     return True
 
 
+
 def cleanup_stale_scratch_directories(
     scratch_parent: str | Path | None = None,
 ) -> tuple[int, int]:
-    """Retry cleanup only for marked scratch directories directly under the parent.
+    """Remove v2 scratch directories only after both processes have exited.
 
-    A candidate must have the updater's exact prefix, be a real directory (not
-    a symlink), resolve directly beneath the selected parent, and contain the
-    exact ownership marker written when it was created.
+    Legacy v1 and incomplete markers are preserved because they cannot prove
+    that no worker is still using the directory.
     """
     parent = Path(scratch_parent) if scratch_parent is not None else Path(tempfile.gettempdir())
     parent = parent.resolve()
@@ -161,7 +219,10 @@ def cleanup_stale_scratch_directories(
     try:
         candidates = list(parent.glob(f"{SCRATCH_PREFIX}*"))
     except OSError as exc:
-        print(f"WARNING: could not scan updater Git scratch directory: {exc}", file=sys.stderr)
+        print(
+            f"WARNING: could not scan updater Git scratch directory: {exc}",
+            file=sys.stderr,
+        )
         return cleaned, 1
 
     for candidate in candidates:
@@ -171,28 +232,36 @@ def cleanup_stale_scratch_directories(
             resolved = candidate.resolve()
             if resolved.parent != parent or not resolved.name.startswith(SCRATCH_PREFIX):
                 continue
+
             marker = candidate / SCRATCH_MARKER
             if marker.is_symlink() or not marker.is_file():
                 continue
+
             try:
                 ownership = json.loads(marker.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError, UnicodeDecodeError):
-                # An absent, unreadable, or malformed marker is not proof of
-                # ownership. Leave the directory untouched.
                 continue
-            if (
-                not isinstance(ownership, dict)
-                or ownership.get("version") != SCRATCH_MARKER_VERSION
-                or not isinstance(ownership.get("pid"), int)
-                or ownership["pid"] <= 0
-            ):
+
+            if not isinstance(ownership, dict):
                 continue
-            owner_pid = ownership["pid"]
-            process_alive = _process_is_alive(owner_pid)
-            if process_alive is not False:
-                # Preserve directories when the owner is alive or its state
-                # cannot be established safely.
+            marker_version = ownership.get("version")
+            if type(marker_version) is not int or marker_version != SCRATCH_MARKER_VERSION:
                 continue
+
+            owner_pid = ownership.get("owner_pid")
+            worker_pid = ownership.get("worker_pid")
+
+            if type(owner_pid) is not int or owner_pid <= 0:
+                continue
+            if type(worker_pid) is not int or worker_pid <= 0:
+                continue
+
+            # The owner is checked first. Unknown or active means preserve.
+            if _process_is_alive(owner_pid) is not False:
+                continue
+            if _process_is_alive(worker_pid) is not False:
+                continue
+
             error = _remove_scratch_directory(candidate)
             if error is None:
                 cleaned += 1
@@ -210,7 +279,10 @@ def cleanup_stale_scratch_directories(
                 f"will retry on a later run: {candidate} ({exc})",
                 file=sys.stderr,
             )
+
     return cleaned, retained
+
+
 
 
 def fetch_release_tag(
@@ -226,12 +298,36 @@ def fetch_release_tag(
     if not isinstance(timeout, int) or timeout <= 0:
         raise ValueError("Fetch timeout must be a positive integer.")
 
-    # Recover directories left behind by a previous process before creating
-    # another isolated fetch workspace.
     cleanup_stale_scratch_directories(scratch_parent)
     scratch = Path(tempfile.mkdtemp(prefix=SCRATCH_PREFIX, dir=scratch_parent))
     marker = scratch / SCRATCH_MARKER
-    marker.write_text(_scratch_marker_content(), encoding="utf-8")
+    owner_pid = os.getpid()
+
+    try:
+        _write_scratch_marker(
+            marker,
+            owner_pid=owner_pid,
+            worker_pid=None,
+        )
+    except BaseException:
+        try:
+            cleanup_error = _remove_scratch_directory(scratch)
+            if cleanup_error is not None:
+                print(
+                    "WARNING: scratch directory could not be removed after "
+                    f"ownership marker initialization failed: {scratch} "
+                    f"({cleanup_error})",
+                    file=sys.stderr,
+                )
+        except Exception as cleanup_exc:
+            print(
+                "WARNING: unexpected error while cleaning scratch directory "
+                f"after ownership marker initialization failed: {scratch} "
+                f"({cleanup_exc})",
+                file=sys.stderr,
+            )
+        raise
+
     bare_path = scratch / "objects.git"
     command = [
         sys.executable,
@@ -248,27 +344,122 @@ def fetch_release_tag(
     if proxy is not None:
         command.extend(["--proxy", proxy])
 
+    worker = None
+    worker_finished = True
+
     try:
         try:
-            completed = subprocess.run(
+            worker = subprocess.Popen(
                 command,
                 cwd=str(Path(__file__).resolve().parents[1]),
-                capture_output=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=timeout,
-                check=False,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
+        except OSError as exc:
+            raise RuntimeError(
+                f"Could not start isolated Git fetch worker: {exc}"
+            ) from exc
+
+        worker_finished = False
+
+        try:
+            _write_scratch_marker(
+                marker,
+                owner_pid=owner_pid,
+                worker_pid=worker.pid,
+            )
+        except BaseException:
+            # Preserve the marker-write exception. Cleanup is best-effort;
+            # an unknown worker state must leave scratch data untouched.
+            try:
+                worker.kill()
+            except Exception:
+                pass
+
+            # Never wait indefinitely if termination failed. If the worker
+            # cannot be confirmed stopped, the scratch directory is preserved.
+            try:
+                worker.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                try:
+                    worker.kill()
+                except Exception:
+                    pass
+                try:
+                    worker.communicate(timeout=5)
+                except Exception:
+                    pass
+            except Exception:
+                pass
+
+            try:
+                worker_finished = worker.poll() is not None
+            except Exception:
+                worker_finished = False
+            raise
+
+        try:
+            stdout, stderr = worker.communicate(timeout=timeout)
+            worker_finished = worker.poll() is not None
         except subprocess.TimeoutExpired:
+            try:
+                worker.terminate()
+            except Exception:
+                # The worker may already have exited, or termination may fail.
+                pass
+
+            try:
+                stdout, stderr = worker.communicate(timeout=5)
+            except Exception:
+                # Whether the first wait timed out or failed, force termination
+                # and make one final bounded attempt to collect process output.
+                try:
+                    worker.kill()
+                except Exception:
+                    pass
+
+                try:
+                    stdout, stderr = worker.communicate(timeout=5)
+                except Exception as exc:
+                    try:
+                        worker_finished = worker.poll() is not None
+                    except Exception:
+                        worker_finished = False
+
+                    if not worker_finished:
+                        raise RuntimeError(
+                            "Git fetch timed out; worker exit could not be "
+                            "confirmed. Scratch data was preserved."
+                        ) from exc
+
+                    raise RuntimeError(
+                        "Git fetch worker exited, but its output could not "
+                        "be collected after termination."
+                    ) from exc
+
+            worker_finished = worker.poll() is not None
+            if not worker_finished:
+                raise RuntimeError(
+                    "Git fetch timed out; worker exit could not be confirmed. "
+                    "Scratch data was preserved."
+                )
+
             raise RuntimeError(
                 f"Git fetch exceeded the {timeout}-second total time limit; "
                 "the isolated fetch process was terminated."
             ) from None
 
+        if not worker_finished:
+            raise RuntimeError(
+                "Isolated Git fetch worker exit could not be confirmed."
+            )
+
         payload = None
-        for line in reversed(completed.stdout.splitlines()):
+        for line in reversed(stdout.splitlines()):
             try:
                 candidate = json.loads(line)
             except json.JSONDecodeError:
@@ -277,26 +468,20 @@ def fetch_release_tag(
                 payload = candidate
                 break
 
-        if completed.returncode != 0 or not payload or not payload.get("ok"):
-            detail = payload.get("error", "") if payload else completed.stderr
+        if worker.returncode != 0 or not payload or not payload.get("ok"):
+            detail = payload.get("error", "") if payload else stderr
             detail = redact_error(str(detail)).strip()
             raise RuntimeError(
                 "Isolated Git fetch failed."
                 + (f" {detail}" if detail else "")
             )
 
-        # Copy the completed object database into the destination repository.
-        # A local libgit2 fetch may keep source pack files open on Windows even
-        # after dropping the Remote wrapper, preventing deterministic cleanup.
         source_objects = bare_path / "objects"
         destination_objects = Path(repo.path) / "objects"
         destination_objects.mkdir(parents=True, exist_ok=True)
         shutil.copytree(source_objects, destination_objects, dirs_exist_ok=True)
 
         tag_ref = f"refs/tags/v{version}"
-        # The worker reports the exact commit OID. Avoid reopening the scratch
-        # repository in this process: libgit2 can retain pack-index handles on
-        # Windows even after Repository.free().
         commit_oid = pygit2.Oid(hex=payload["commit"])
         repo.references.create(tag_ref, commit_oid, force=True)
 
@@ -304,17 +489,33 @@ def fetch_release_tag(
         result_commit = tag_object.peel(pygit2.Commit)
         tag_object = None
         return result_commit
+
     finally:
-        # Retry transient Windows sharing/AV locks. Cleanup failure must never
-        # turn a completed and imported fetch into a false network failure.
-        gc.collect()
-        cleanup_error = _remove_scratch_directory(scratch)
-        if cleanup_error is not None:
+        if worker is None:
+            worker_finished = True
+        else:
+            try:
+                worker_finished = worker.poll() is not None
+            except Exception:
+                # Unknown process state is not proof of worker exit.
+                worker_finished = False
+
+        if worker_finished:
+            gc.collect()
+            cleanup_error = _remove_scratch_directory(scratch)
+            if cleanup_error is not None:
+                print(
+                    "WARNING: updater-owned Git scratch directory could not be removed; "
+                    f"it will be retried on a later run: {scratch} ({cleanup_error})",
+                    file=sys.stderr,
+                )
+        else:
             print(
-                "WARNING: updater-owned Git scratch directory could not be removed; "
-                f"it will be retried on a later run: {scratch} ({cleanup_error})",
+                "WARNING: isolated Git worker may still be using its scratch directory; "
+                f"preserving it for safety: {scratch}",
                 file=sys.stderr,
             )
+
 
 
 if __name__ == "__main__":

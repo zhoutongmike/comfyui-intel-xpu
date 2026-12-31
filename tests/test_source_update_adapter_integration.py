@@ -394,6 +394,9 @@ class SourceUpdateAdapterIntegrationTests(unittest.TestCase):
         self.assertEqual(after_refs, before_refs)
         self.assertTrue(scratch.is_dir())
         self.assertTrue((scratch / "objects.git").is_dir())
+        self.assertTrue(
+            (scratch / ".comfyui-updater-preflight-owned").is_file()
+        )
         self.assertEqual(self.repo.status(), {})
 
     def test_source_update_and_rollback_refuse_unexpected_head(self):

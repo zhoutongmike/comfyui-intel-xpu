@@ -375,7 +375,7 @@ def valid_http_url(value: str) -> bool:
 def classify_network_url(value: str) -> str:
     """Classify a supplied URL using the agreed path-suffix convention."""
     if not valid_http_url(value):
-        raise RuntimeError("The supplied network URL must be a valid HTTP(S) URL.")
+        raise RuntimeError("请输入有效的 HTTP(S) URL。The supplied network URL must be a valid HTTP(S) URL.")
 
     path = urlparse(value).path
     if path.endswith("/") or path.endswith(".git"):
@@ -387,7 +387,7 @@ def classify_network_url(value: str) -> str:
 def classify_pip_network_url(value: str) -> str:
     """Classify a PyPI mirror by its trailing slash; .git is not a pip index."""
     if not valid_http_url(value):
-        raise RuntimeError("The supplied network URL must be a valid HTTP(S) URL.")
+        raise RuntimeError("请输入有效的 HTTP(S) URL。The supplied network URL must be a valid HTTP(S) URL.")
     return "index" if urlparse(value).path.endswith("/") else "proxy"
 
 
@@ -417,11 +417,11 @@ def validate_network_options(
 ) -> None:
     """Validate explicit CLI network modes without changing their classification."""
     if proxy is not None and mirror is not None:
-        raise RuntimeError("Specify either --proxy or --mirror, not both.")
+        raise RuntimeError("请指定 --proxy 或 --mirror 中的一个。Specify either --proxy or --mirror, not both.")
     if proxy is not None and classify_network_url(proxy) != "proxy":
-        raise RuntimeError("--proxy URL must not end its path with '/' or '.git'.")
+        raise RuntimeError("--proxy URL 不能以 '/' 或 '.git' 结尾。--proxy URL must not end its path with '/' or '.git'.")
     if mirror is not None and classify_network_url(mirror) != "mirror":
-        raise RuntimeError("--mirror URL path must end with '/' or '.git'.")
+        raise RuntimeError("--mirror URL 路径必须以 '/' 或 '.git' 结尾。--mirror URL path must end with '/' or '.git'.")
 
 
 def resolve_mirror_remote_url(mirror: str) -> str:
@@ -429,15 +429,15 @@ def resolve_mirror_remote_url(mirror: str) -> str:
     if urlparse(mirror).path.endswith(".git"):
         return mirror
     if not urlparse(mirror).path.endswith("/"):
-        raise RuntimeError("Mirror URL must end its path with '/' or '.git'.")
+        raise RuntimeError("镜像 URL 路径必须以 '/' 或 '.git' 结尾。Mirror URL must end its path with '/' or '.git'.")
     return f"{mirror}https://github.com/Comfy-Org/ComfyUI.git"
 
 
 def _fetch_with_network_option(repo, remote, version, *, proxy=None, mirror=None):
     if proxy is not None:
-        print("Testing the supplied proxy using an isolated Git fetch ...")
+        print("正在通过隔离 Git fetch 测试提供的代理…… Testing the supplied proxy using an isolated Git fetch ...")
     elif mirror is not None:
-        print("Testing the supplied GitHub mirror using an isolated Git fetch ...")
+        print("正在通过隔离 Git fetch 测试提供的 GitHub 镜像…… Testing the supplied GitHub mirror using an isolated Git fetch ...")
     return fetch_tag(repo, remote.url, version, proxy=proxy, mirror=mirror)
 
 
@@ -450,7 +450,7 @@ def obtain_release_tag(repo, remote, version, *, proxy=None, mirror=None, pip_ne
             _fetch_with_network_option(repo, remote, version, proxy=proxy, mirror=mirror)
         except Exception as exc:
             raise RuntimeError(
-                f"Configured {mode} fetch failed: {redact_url_credentials(str(exc))}"
+                f"已配置的网络连接失败。Configured {mode} fetch failed: {redact_url_credentials(str(exc))}"
             ) from None
         return resolve_release_tag(repo, version)
 
@@ -458,10 +458,10 @@ def obtain_release_tag(repo, remote, version, *, proxy=None, mirror=None, pip_ne
     try:
         _fetch_with_network_option(repo, remote, version)
     except Exception as direct_error:
-        # ASCII-only for compatibility with legacy Windows console code pages.
+        # Keep the prompt bilingual; the launcher is expected to use a Unicode-capable console.
         prompt = (
-            "Direct GitHub fetch failed. Enter a proxy URL (no trailing slash) "
-            "or mirror URL (ending in / or .git), or press Enter to cancel: "
+            "GitHub 直连失败。请输入代理 URL（末尾不要带斜杠）"
+            "或镜像 URL（以 / 或 .git 结尾）；直接按 Enter 取消。 Direct GitHub fetch failed. Enter a proxy URL (no trailing slash) or mirror URL (ending in / or .git), or press Enter to cancel: "
         )
         while True:
             try:
@@ -470,14 +470,14 @@ def obtain_release_tag(repo, remote, version, *, proxy=None, mirror=None, pip_ne
                 supplied_url = ""
             if not supplied_url:
                 raise RuntimeError(
-                    "GitHub fetch was cancelled. No source files were changed. "
+                    "GitHub 获取已取消，未修改任何源文件。GitHub fetch was cancelled. No source files were changed. "
                     + redact_url_credentials(str(direct_error))
                 ) from None
             try:
                 mode = classify_network_url(supplied_url)
             except RuntimeError:
                 raise RuntimeError(
-                    "The supplied network URL must be a valid HTTP(S) URL."
+                    "请输入有效的 HTTP(S) URL。The supplied network URL must be a valid HTTP(S) URL."
                 ) from None
             try:
                 if mode == "proxy":
@@ -489,10 +489,10 @@ def obtain_release_tag(repo, remote, version, *, proxy=None, mirror=None, pip_ne
             except Exception as retry_error:
                 label = "proxy" if mode == "proxy" else "GitHub mirror"
                 print(
-                    f"{label} fetch failed: "
+                    f"{label} 连接失败。{label} fetch failed: "
                     f"{redact_url_credentials(str(retry_error))}"
                 )
-                print("Enter another network URL, or press Enter to cancel.")
+                print("请输入另一个网络 URL，或直接按 Enter 取消。 Enter another network URL, or press Enter to cancel.")
                 continue
             return resolve_release_tag(repo, version)
     return resolve_release_tag(repo, version)

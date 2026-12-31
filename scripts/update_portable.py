@@ -40,6 +40,7 @@ from scripts.managed_baseline import (
 )
 from scripts.source_update_adapter import (
     build_source_update_operations,
+    cleanup_stale_preflight_scratch,
     prepare_source_update,
     prepare_source_update_read_only,
 )
@@ -425,23 +426,23 @@ def _ensure_pip_connectivity(
         probe()
         return
     except PipNetworkOperationError as direct_error:
-        print("PyPI connectivity test failed: " + redact_url_credentials(str(direct_error)))
+        print("PyPI 连通性测试失败。PyPI connectivity test failed: " + redact_url_credentials(str(direct_error)))
 
     while True:
         try:
             supplied_url = input(
-                "请输入代理 URL（路径不以 / 或 .git 结尾）或 PyPI 镜像 URL（路径以 / 结尾），回车取消："
+                "请输入代理 URL（路径不以 / 或 .git 结尾）或 PyPI 镜像 URL（路径以 / 结尾），直接按 Enter 取消。 Enter a proxy URL (path must not end in / or .git) or a PyPI mirror URL (path must end in /), or press Enter to cancel: "
             ).strip()
         except EOFError:
             supplied_url = ""
         if not supplied_url:
             raise PipNetworkConfigurationCancelled(
-                "PyPI connectivity configuration was cancelled."
+                "PyPI 连接配置已取消。PyPI connectivity configuration was cancelled."
             ) from None
         try:
             mode = classify_pip_network_url(supplied_url)
         except RuntimeError:
-            print("请输入有效的 HTTP(S) 代理或 PyPI 镜像 URL。")
+            print("请输入有效的 HTTP(S) 代理或 PyPI 镜像 URL。Enter a valid HTTP(S) proxy or PyPI mirror URL.")
             continue
         if mode == "proxy":
             network.proxy = supplied_url
@@ -451,7 +452,7 @@ def _ensure_pip_connectivity(
             probe()
             return
         except PipNetworkOperationError as exc:
-            print("PyPI connectivity test failed: " + redact_url_credentials(str(exc)))
+            print("PyPI 连通性测试失败。PyPI connectivity test failed: " + redact_url_credentials(str(exc)))
             continue
 
 
@@ -549,6 +550,7 @@ def _prepare_source_stage(
 ) -> tuple[dict, str]:
     """Resolve and validate the target release without mutating user state."""
     if preflight_only:
+        cleanup_stale_preflight_scratch(state_dir)
         source_record, requirements_text = prepare_source_update_read_only(
             portable_root,
             target_version,
@@ -583,19 +585,19 @@ def _prepare_source_stage_with_retry(*args, **kwargs) -> tuple[dict, str]:
             print(message)
             try:
                 choice = input(
-                    "网络连接失败，重新执行更新流程(Y)或退出(N)"
+                    "网络连接失败，重新执行当前阶段(Y)或退出(N)。 Network connection failed. Retry the current stage (Y) or exit (N): "
                 ).strip().casefold()
             except EOFError:
                 choice = "n"
 
             if choice == "y":
-                print("Retrying the source preparation stage only ...")
+                print("正在重新执行源码准备阶段…… Retrying the source preparation stage only ...")
                 continue
             if choice == "n" or not choice:
                 raise RuntimeError(
-                    "Source preparation stage was cancelled. No transaction mutation was started."
+                    "源码准备阶段已取消，尚未开始事务修改。Source preparation stage was cancelled. No transaction mutation was started."
                 ) from None
-            print("请输入 Y 或 N。")
+            print("请输入 Y 或 N。Please enter Y or N.")
 
 
 @contextmanager
@@ -763,20 +765,20 @@ def _prepare_dependency_stage_with_retry(*args, **kwargs):
             while True:
                 try:
                     choice = input(
-                        "网络连接失败，重新执行更新流程(Y)或退出(N)"
+                        "网络连接失败，重新执行当前阶段(Y)或退出(N)。 Network connection failed. Retry the current stage (Y) or exit (N): "
                     ).strip().casefold()
                 except EOFError:
                     choice = "n"
 
                 if choice == "y":
-                    print("Retrying the dependency preparation stage only ...")
+                    print("正在重新执行依赖准备阶段…… Retrying the dependency preparation stage only ...")
                     break
                 if choice == "n" or not choice:
                     raise RuntimeError(
-                        "Dependency preparation stage was cancelled. "
+                        "依赖准备阶段已取消，尚未开始事务修改。Dependency preparation stage was cancelled. "
                         "No transaction mutation was started."
                     ) from None
-                print("请输入 Y 或 N。")
+                print("请输入 Y 或 N。Please enter Y or N.")
             continue
 
         try:

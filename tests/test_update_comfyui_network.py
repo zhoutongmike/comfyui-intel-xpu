@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from scripts import update_comfyui as updater
@@ -157,6 +158,28 @@ class NetworkOptionTests(unittest.TestCase):
             )
         self.assertEqual(config.proxy, "http://127.0.0.1:8080")
 
+
+    def test_network_prompts_are_bilingual(self):
+        source = Path(updater.__file__).read_text(encoding="utf-8")
+        required = (
+            "请输入有效的 HTTP(S) URL。",
+            "The supplied network URL must be a valid HTTP(S) URL.",
+            "请指定 --proxy 或 --mirror 中的一个。",
+            "Specify either --proxy or --mirror, not both.",
+            "正在通过隔离 Git fetch 测试提供的代理",
+            "Testing the supplied proxy using an isolated Git fetch",
+            "正在通过隔离 Git fetch 测试提供的 GitHub 镜像",
+            "Testing the supplied GitHub mirror using an isolated Git fetch",
+            "GitHub 直连失败。",
+            "Direct GitHub fetch failed.",
+            "GitHub 获取已取消，未修改任何源文件。",
+            "GitHub fetch was cancelled. No source files were changed.",
+            "请输入另一个网络 URL，或直接按 Enter 取消。",
+            "Enter another network URL, or press Enter to cancel.",
+        )
+        for phrase in required:
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, source)
 
 if __name__ == "__main__":
     unittest.main()

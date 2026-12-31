@@ -796,7 +796,31 @@ class PortableUpdaterOrchestrationTests(unittest.TestCase):
         prompt.assert_not_called()
 
 
+
+class PortableUpdaterBilingualPromptTests(unittest.TestCase):
+    def test_network_prompts_are_bilingual(self):
+        source = (Path(__file__).parents[1] / "scripts" / "update_portable.py").read_text(encoding="utf-8")
+        required = (
+            "PyPI 连通性测试失败。",
+            "PyPI connectivity test failed:",
+            "直接按 Enter 取消。",
+            "Enter a proxy URL",
+            "PyPI 连接配置已取消。",
+            "请输入有效的 HTTP(S) 代理或 PyPI 镜像 URL。",
+            "Enter a valid HTTP(S) proxy or PyPI mirror URL.",
+            "重新执行当前阶段",
+            "Retry the current stage",
+            "正在重新执行源码准备阶段",
+            "正在重新执行依赖准备阶段",
+            "源码准备阶段已取消",
+            "Source preparation stage was cancelled.",
+            "依赖准备阶段已取消",
+            "Dependency preparation stage was cancelled.",
+            "请输入 Y 或 N。Please enter Y or N.",
+        )
+        for phrase in required:
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, source)
+
 if __name__ == "__main__":
     unittest.main()
-
-
