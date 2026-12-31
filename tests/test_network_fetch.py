@@ -104,38 +104,33 @@ class IsolatedFetchTests(unittest.TestCase):
         )
         self.assertEqual(list(Path(temp).iterdir()), [])
 
-    def test_explicit_proxy_is_used_without_attempting_direct_fetch(self):
+    def test_fetch_tag_delegates_to_isolated_worker(self):
         repo = MagicMock()
-        remote = MagicMock()
-        remote.url = network_fetch.OFFICIAL_REPOSITORY_URL
-        repo.remotes = MagicMock()
+        remote_url = "https://github.com/Comfy-Org/ComfyUI.git"
         expected = object()
-        with patch.object(updater.network_fetch, "fetch_release_tag", return_value=expected) as fetch, \
-             patch.object(updater, "resolve_release_tag", return_value=expected):
-            result = updater.obtain_release_tag(
-                repo, remote, "0.50.0", proxy="http://127.0.0.1:8080"
+        with patch.object(network_fetch, "fetch_release_tag", return_value=expected) as fetch:
+            result = updater.fetch_tag(
+                repo, remote_url, "0.50.0", proxy="http://127.0.0.1:8080"
             )
         self.assertIs(result, expected)
         fetch.assert_called_once_with(
-            repo, "0.50.0",
-            remote_url=network_fetch.OFFICIAL_REPOSITORY_URL,
+            repo, "0.50.0", remote_url=remote_url,
             proxy="http://127.0.0.1:8080",
         )
 
-    def test_explicit_mirror_is_used_without_attempting_direct_fetch(self):
+    def test_fetch_tag_expands_mirror_before_isolated_worker(self):
         repo = MagicMock()
-        remote = MagicMock()
-        expected = object()
+        remote_url = "https://github.com/Comfy-Org/ComfyUI.git"
         mirror = "https://gh-proxy.example/"
-        with patch.object(updater.network_fetch, "fetch_release_tag", return_value=expected) as fetch, \
-             patch.object(updater, "resolve_release_tag", return_value=expected):
-            result = updater.obtain_release_tag(
-                repo, remote, "0.50.0", mirror=mirror
+        expected = object()
+        with patch.object(network_fetch, "fetch_release_tag", return_value=expected) as fetch:
+            result = updater.fetch_tag(
+                repo, remote_url, "0.50.0", mirror=mirror
             )
         self.assertIs(result, expected)
         fetch.assert_called_once_with(
             repo, "0.50.0",
-            remote_url=updater.resolve_mirror_remote_url(mirror),
+            remote_url="https://gh-proxy.example/https://github.com/Comfy-Org/ComfyUI.git",
             proxy=None,
         )
 
