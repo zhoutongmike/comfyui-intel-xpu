@@ -41,7 +41,7 @@ from scripts.source_update_adapter import (
     prepare_source_update,
     prepare_source_update_read_only,
 )
-from scripts.transaction_coordinator import recover_transaction, run_transaction
+from scripts.transaction_coordinator import recover_transaction, run_transaction, updater_lock
 from scripts.pip_network import PipNetworkConfig
 from scripts.update_comfyui import classify_pip_network_url, redact_url_credentials, sanitize_artifact_url
 from scripts.transaction_preparation import (
@@ -749,26 +749,30 @@ def run() -> int:
     state_dir.mkdir(parents=True, exist_ok=True)
     baseline_path = state_dir / "managed-artifact-baseline.json"
 
-    # The updater must never start a new transaction while an older one needs
-    # recovery. Recovery uses only journaled paths and exact recorded artifacts.
-    if not args.preflight_only:
-        _recover_pending_transactions(
-            state_dir, portable_root, python_exe, manifest, baseline_path
+    # One lock per Portable root covers recovery, all preparation work, and
+    # transaction execution. It must not depend on --state-dir, which is
+    # user-configurable and could otherwise permit concurrent updates.
+    with updater_lock(portable_root):
+        # The updater must never start a new transaction while an older one needs
+        # recovery. Recovery uses only journaled paths and exact recorded artifacts.
+        if not args.preflight_only:
+            _recover_pending_transactions(
+                state_dir, portable_root, python_exe, manifest, baseline_path
+            )
+        _prepare_and_run_update(
+            portable_root,
+            python_exe,
+            comfyui_dir,
+            args.version,
+            manifest_path,
+            manifest,
+            state_dir,
+            baseline_path,
+            preflight_only=args.preflight_only,
+            proxy=getattr(args, "proxy", None),
+            mirror=getattr(args, "mirror", None),
+            pip_network=PipNetworkConfig(proxy=getattr(args, "proxy", None)),
         )
-    _prepare_and_run_update(
-        portable_root,
-        python_exe,
-        comfyui_dir,
-        args.version,
-        manifest_path,
-        manifest,
-        state_dir,
-        baseline_path,
-        preflight_only=args.preflight_only,
-        proxy=getattr(args, "proxy", None),
-        mirror=getattr(args, "mirror", None),
-        pip_network=PipNetworkConfig(proxy=getattr(args, "proxy", None)),
-    )
     return 0
 
 
