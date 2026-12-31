@@ -626,44 +626,50 @@ class PortableUpdaterOrchestrationTests(unittest.TestCase):
 
     def test_source_stage_retry_repeats_only_source_preparation(self):
         source = {"old_version": "0.50.0", "target_version": "0.51.0"}
-        with patch("scripts.update_portable._prepare_source_stage",
-                   side_effect=[
-                       RuntimeError("Configured proxy fetch failed: connection refused"),
-                       (source, "requirements"),
-                   ]) as prepare, \\
-             patch("builtins.input", return_value="Y") as prompt:
-            result = _prepare_source_stage_with_retry(
-                Path("portable"), Path("ComfyUI"), "0.51.0", Path("state"),
-                preflight_only=False, proxy="http://127.0.0.1:8080",
-                mirror=None, pip_network=PipNetworkConfig(proxy="http://127.0.0.1:8080"),
-            )
+        with patch(
+            "scripts.update_portable._prepare_source_stage",
+            side_effect=[
+                RuntimeError("Configured proxy fetch failed: connection refused"),
+                (source, "requirements"),
+            ],
+        ) as prepare:
+            with patch("builtins.input", return_value="Y") as prompt:
+                result = _prepare_source_stage_with_retry(
+                    Path("portable"), Path("ComfyUI"), "0.51.0", Path("state"),
+                    preflight_only=False, proxy="http://127.0.0.1:8080",
+                    mirror=None, pip_network=PipNetworkConfig(proxy="http://127.0.0.1:8080"),
+                )
         self.assertEqual(result, (source, "requirements"))
         self.assertEqual(prepare.call_count, 2)
         self.assertEqual(prompt.call_count, 1)
 
     def test_source_stage_retry_exit_does_not_retry(self):
-        with patch("scripts.update_portable._prepare_source_stage",
-                   side_effect=RuntimeError("Configured GitHub mirror fetch failed: timeout")) as prepare, \\
-             patch("builtins.input", return_value="N") as prompt:
-            with self.assertRaisesRegex(RuntimeError, "cancelled"):
-                _prepare_source_stage_with_retry(
-                    Path("portable"), Path("ComfyUI"), "0.51.0", Path("state"),
-                    preflight_only=False, proxy=None,
-                    mirror="https://mirror.example/", pip_network=PipNetworkConfig(),
-                )
+        with patch(
+            "scripts.update_portable._prepare_source_stage",
+            side_effect=RuntimeError("Configured GitHub mirror fetch failed: timeout"),
+        ) as prepare:
+            with patch("builtins.input", return_value="N") as prompt:
+                with self.assertRaisesRegex(RuntimeError, "cancelled"):
+                    _prepare_source_stage_with_retry(
+                        Path("portable"), Path("ComfyUI"), "0.51.0", Path("state"),
+                        preflight_only=False, proxy=None,
+                        mirror="https://mirror.example/", pip_network=PipNetworkConfig(),
+                    )
         prepare.assert_called_once()
         prompt.assert_called_once()
 
     def test_source_stage_retry_does_not_retry_non_network_failure(self):
-        with patch("scripts.update_portable._prepare_source_stage",
-                   side_effect=RuntimeError("working tree is dirty")) as prepare, \\
-             patch("builtins.input") as prompt:
-            with self.assertRaisesRegex(RuntimeError, "working tree is dirty"):
-                _prepare_source_stage_with_retry(
-                    Path("portable"), Path("ComfyUI"), "0.51.0", Path("state"),
-                    preflight_only=False, proxy=None, mirror=None,
-                    pip_network=PipNetworkConfig(),
-                )
+        with patch(
+            "scripts.update_portable._prepare_source_stage",
+            side_effect=RuntimeError("working tree is dirty"),
+        ) as prepare:
+            with patch("builtins.input") as prompt:
+                with self.assertRaisesRegex(RuntimeError, "working tree is dirty"):
+                    _prepare_source_stage_with_retry(
+                        Path("portable"), Path("ComfyUI"), "0.51.0", Path("state"),
+                        preflight_only=False, proxy=None, mirror=None,
+                        pip_network=PipNetworkConfig(),
+                    )
         prepare.assert_called_once()
         prompt.assert_not_called()
 
