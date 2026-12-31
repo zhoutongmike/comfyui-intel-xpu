@@ -9,7 +9,7 @@ from unittest.mock import patch
 from scripts.pip_network import PipNetworkConfig
 from scripts.update_comfyui import classify_pip_network_url, sanitize_artifact_url
 from scripts.update_portable import _sanitize_pip_report, _sanitize_plan_artifact_urls, _write_sanitized_pip_report
-from scripts.update_portable import _ensure_pip_connectivity
+from scripts.update_portable import _ensure_pip_connectivity, PipNetworkOperationError
 
 
 class PipConnectivityIntegrationTests(unittest.TestCase):
@@ -37,7 +37,7 @@ class PipConnectivityIntegrationTests(unittest.TestCase):
         network = PipNetworkConfig()
         with patch(
             "scripts.update_portable._run_command",
-            side_effect=[RuntimeError("direct connection failed"), None],
+            side_effect=[PipNetworkOperationError("direct connection failed"), None],
         ) as run, patch(
             "builtins.input", return_value="https://mirror.example/simple/"
         ):
@@ -64,7 +64,7 @@ class PipConnectivityIntegrationTests(unittest.TestCase):
             "scripts.update_portable._run_command",
             side_effect=[
                 RuntimeError("direct connection failed"),
-                RuntimeError(f"failed to connect to {proxy}"),
+                PipNetworkOperationError(f"ProxyError: failed to connect to {proxy}"),
             ],
         ), patch("builtins.input", side_effect=[proxy, ""]), redirect_stdout(output):
             with self.assertRaisesRegex(RuntimeError, "cancelled"):
