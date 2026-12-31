@@ -83,26 +83,35 @@ class IsolatedFetchTests(unittest.TestCase):
         self.assertEqual(list(Path(temp).iterdir()), [])
 
     def test_success_imports_only_after_worker_success(self):
-        repo = MagicMock()
-        local_remote = MagicMock()
-        repo.remotes.create_anonymous.return_value = local_remote
-        completed = subprocess.CompletedProcess(
-            args=["worker"], returncode=0,
-            stdout=json.dumps({"ok": True, "commit": "a" * 40}),
-            stderr="",
-        )
-        commit = MagicMock()
-        repo.revparse_single.return_value.peel.return_value = commit
-        with tempfile.TemporaryDirectory() as temp, \
-             patch.object(network_fetch.subprocess, "run", return_value=completed):
-            result = network_fetch.fetch_release_tag(
-                repo, "0.50.0", timeout=5, scratch_parent=temp
+        with tempfile.TemporaryDirectory() as temp:
+            repo = MagicMock()
+            repo.path = str(Path(temp) / "destination.git")
+            Path(repo.path, "objects").mkdir(parents=True)
+            local_oid = MagicMock()
+            source_repo = MagicMock()
+            source_repo.lookup_reference.return_value.target = local_oid
+            commit = MagicMock()
+            repo.revparse_single.return_value.peel.return_value = commit
+            completed = subprocess.CompletedProcess(
+                args=["worker"], returncode=0,
+                stdout=json.dumps({"ok": True, "commit": "a" * 40}),
+                stderr="",
             )
-        self.assertIs(result, commit)
-        local_remote.fetch.assert_called_once_with(
-            ["+refs/tags/v0.50.0:refs/tags/v0.50.0"]
-        )
-        self.assertEqual(list(Path(temp).iterdir()), [])
+            with patch.object(network_fetch.subprocess, "run", return_value=completed), \\
+                 patch.object(network_fetch.shutil, "copytree") as copytree, \\
+                 patch.object(network_fetch.pygit2, "Repository", return_value=source_repo):
+                result = network_fetch.fetch_release_tag(
+                    repo, "0.50.0", timeout=5, scratch_parent=temp
+                )
+            self.assertIs(result, commit)
+            copytree.assert_called_once()
+            source_repo.lookup_reference.assert_called_once_with("refs/tags/v0.50.0")
+            repo.references.create.assert_called_once_with(
+                "refs/tags/v0.50.0", local_oid, force=True
+            )
+            self.assertEqual(
+                [p for p in Path(temp).iterdir() if p.name != "destination.git"], []
+            )
 
     def test_fetch_tag_delegates_to_isolated_worker(self):
         repo = MagicMock()
