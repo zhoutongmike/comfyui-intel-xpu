@@ -17,6 +17,8 @@ from urllib.parse import urlparse
 
 import pygit2
 
+from scripts import network_fetch
+
 
 OFFICIAL_REMOTE_URLS = {
     "https://github.com/Comfy-Org/ComfyUI",
@@ -344,9 +346,9 @@ def resolve_release_tag(repo: pygit2.Repository, version: str) -> pygit2.Commit:
 
 
 def fetch_tag(remote: pygit2.Remote, version: str, proxy: str | None = None) -> None:
-    tag_ref = f"refs/tags/v{version}"
-    kwargs = {} if proxy is None else {"proxy": proxy}
-    remote.fetch([f"+{tag_ref}:{tag_ref}"], **kwargs)
+    network_fetch.fetch_release_tag(
+        remote.owner, version, remote_url=remote.url, proxy=proxy
+    )
 
 
 def valid_http_url(value: str) -> bool:
