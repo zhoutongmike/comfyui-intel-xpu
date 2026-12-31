@@ -452,7 +452,7 @@ def _ensure_pip_connectivity(
             return
         except PipNetworkOperationError as exc:
             print("PyPI connectivity test failed: " + redact_url_credentials(str(exc)))
-            raise
+            continue
 
 
 def _sanitize_pip_report(report: dict) -> dict:
