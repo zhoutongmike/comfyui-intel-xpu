@@ -61,7 +61,26 @@ from scripts.update_transaction import (
 )
 
 
-def _run_command(command: list[str], *, label: str) -> subprocess.CompletedProcess:
+class PipNetworkOperationError(RuntimeError):
+    """A pip online operation failed because its network connection failed."""
+
+
+def _looks_like_pip_network_failure(output: str) -> bool:
+    markers = (
+        "connectionerror", "connection refused", "connection reset",
+        "connection timed out", "connecttimeout", "readtimeout",
+        "proxyerror", "name or service not known", "temporary failure in name resolution",
+        "could not resolve", "network is unreachable", "remote end closed connection",
+        "remotedisconnected", "could not fetch url", "tls/ssl",
+        "sslerror", "certificate verify failed",
+    )
+    lowered = output.casefold()
+    return any(marker in lowered for marker in markers)
+
+
+def _run_command(
+    command: list[str], *, label: str, network_operation: bool = False
+) -> subprocess.CompletedProcess:
     """Run a child process and include its captured output in failures."""
     print(f"\\n[{label}]")
     safe_command = [redact_url_credentials(part) for part in command]
@@ -77,7 +96,10 @@ def _run_command(command: list[str], *, label: str) -> subprocess.CompletedProce
         safe_output = redact_url_credentials(result.stdout)
         print(safe_output, end="" if safe_output.endswith("\\n") else "\\n")
     if result.returncode:
-        raise RuntimeError(f"{label} failed with exit code {result.returncode}.")
+        message = f"{label} failed with exit code {result.returncode}."
+        if network_operation and _looks_like_pip_network_failure(result.stdout or ""):
+            raise PipNetworkOperationError(message)
+        raise RuntimeError(message)
     return result
 
 
@@ -390,12 +412,13 @@ def _ensure_pip_connectivity(
         _run_command(
             build_pip_connectivity_command(python_exe, network),
             label="Test PyPI connectivity",
+            network_operation=True,
         )
 
     try:
         probe()
         return
-    except RuntimeError as direct_error:
+    except PipNetworkOperationError as direct_error:
         print("PyPI connectivity test failed: " + redact_url_credentials(str(direct_error)))
 
     while True:
@@ -406,7 +429,9 @@ def _ensure_pip_connectivity(
         except EOFError:
             supplied_url = ""
         if not supplied_url:
-            raise RuntimeError("PyPI connectivity configuration was cancelled.") from None
+            raise PipNetworkOperationError(
+                "PyPI connectivity configuration was cancelled."
+            ) from None
         try:
             mode = classify_pip_network_url(supplied_url)
         except RuntimeError:
@@ -419,7 +444,7 @@ def _ensure_pip_connectivity(
         try:
             probe()
             return
-        except RuntimeError as exc:
+        except PipNetworkOperationError as exc:
             print("PyPI connectivity test failed: " + redact_url_credentials(str(exc)))
             print("Enter another proxy or PyPI mirror URL, or press Enter to cancel.")
 
@@ -600,7 +625,11 @@ def _prepare_dependency_stage(
         dry_run = build_pip_dry_run_command(
             python_exe, filtered_requirements, constraints_file, report_path, pip_network
         )
-        _run_command(dry_run, label="Resolve target ComfyUI dependencies (dry-run)")
+        _run_command(
+            dry_run,
+            label="Resolve target ComfyUI dependencies (dry-run)",
+            network_operation=True,
+        )
         try:
             report = json.loads(report_path.read_text(encoding="utf-8"))
             if not isinstance(report, dict):
@@ -652,6 +681,7 @@ def _prepare_dependency_stage(
                         python_exe, target_requirements, target_dir, pip_network
                     ),
                     label="Download target dependency wheels",
+                    network_operation=True,
                 )
         finally:
             # The exact report URLs are needed only until the target wheels have
@@ -666,6 +696,7 @@ def _prepare_dependency_stage(
             _run_command(
                 build_pip_download_command(python_exe, rollback_requirements, rollback_dir, pip_network),
                 label="Download exact rollback dependency wheels",
+                network_operation=True,
             )
         rollback_artifacts = verify_rollback_artifacts(
             plan["rollback_requirements"],
@@ -709,6 +740,49 @@ def _prepare_dependency_stage(
             "plan": plan,
         }
 
+@contextmanager
+def _prepare_dependency_stage_with_retry(*args, **kwargs):
+    """Retry only dependency preparation after a classified pip network failure.
+
+    Each failed attempt exits its preparation context first, allowing its
+    unjournaled, updater-owned directory to be cleaned before the next attempt.
+    The already completed source-stage result is passed through unchanged.
+    """
+    while True:
+        stage = _prepare_dependency_stage(*args, **kwargs)
+        try:
+            prepared = stage.__enter__()
+        except PipNetworkOperationError as exc:
+            print(str(exc))
+            while True:
+                try:
+                    choice = input(
+                        "网络连接失败，重新执行更新流程(Y)或退出(N)"
+                    ).strip().casefold()
+                except EOFError:
+                    choice = "n"
+
+                if choice == "y":
+                    print("Retrying the dependency preparation stage only ...")
+                    break
+                if choice == "n" or not choice:
+                    raise RuntimeError(
+                        "Dependency preparation stage was cancelled. "
+                        "No transaction mutation was started."
+                    ) from None
+                print("请输入 Y 或 N。")
+            continue
+
+        try:
+            yield prepared
+        except BaseException:
+            stage.__exit__(*sys.exc_info())
+            raise
+        else:
+            stage.__exit__(None, None, None)
+        return
+
+
 def _prepare_and_run_update(
     portable_root: Path,
     python_exe: Path,
@@ -744,7 +818,7 @@ def _prepare_and_run_update(
         "Source preflight complete: "
         f"v{source_record['old_version']} -> v{source_record['target_version']}"
     )
-    with _prepare_dependency_stage(
+    with _prepare_dependency_stage_with_retry(
         python_exe, target_version, manifest_path, manifest, state_dir,
         source_record, requirements_text, managed_baseline,
         preflight_only=preflight_only, pip_network=pip_network,
