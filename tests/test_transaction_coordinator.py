@@ -16,6 +16,13 @@ from scripts.transaction_coordinator import (
     recover_transaction,
     run_transaction,
 )
+
+
+def _project_child_code(code: str) -> str:
+    """Make the project importable in isolated embedded-Python child processes."""
+    project_root = Path(__file__).resolve().parents[1]
+    return f"import sys; sys.path.insert(0, {str(project_root)!r})\\n" + code
+
 from scripts.update_transaction import (
     load_transaction_journal,
     transition_transaction_journal,
@@ -425,7 +432,7 @@ update_transaction.write_transaction_journal(
 raise AssertionError("expected abrupt process exit")
 """
             child = subprocess.run(
-                [sys.executable, "-c", child_code, str(journal_path)],
+                [sys.executable, "-c", _project_child_code(child_code), str(journal_path)],
                 cwd=Path(__file__).resolve().parents[1],
                 capture_output=True,
                 text=True,
@@ -1140,7 +1147,7 @@ coordinator.recover_transaction(
 raise AssertionError("expected abrupt process exit")
 """
             child = subprocess.run(
-                [sys.executable, "-c", child_code, str(root)],
+                [sys.executable, "-c", _project_child_code(child_code), str(root)],
                 cwd=Path(__file__).resolve().parents[1],
                 capture_output=True,
                 text=True,
@@ -1295,7 +1302,7 @@ raise AssertionError("expected abrupt process exit")
                 "sys.stdin.readline(); lock.__exit__(None, None, None)"
             )
             child = subprocess.Popen(
-                [sys.executable, "-c", code, str(root)],
+                [sys.executable, "-c", _project_child_code(code), str(root)],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -1346,7 +1353,7 @@ raise AssertionError("expected abrupt process exit")
                 "sys.stdin.readline(); lock.__exit__(None, None, None)"
             )
             child = subprocess.Popen(
-                [sys.executable, "-c", code, str(path)],
+                [sys.executable, "-c", _project_child_code(code), str(path)],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
