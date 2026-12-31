@@ -486,6 +486,7 @@ def _owned_transaction_preparation(
     recovery owns the directory and its rollback artifacts. A completed
     read-only preflight report is also a user-facing output and is retained.
     """
+    transaction_dir.mkdir(parents=True, exist_ok=False)
     try:
         yield
     finally:
@@ -561,7 +562,6 @@ def _prepare_and_run_update(
     report_path = transaction_dir / "pip-install-report.json"
     _ensure_pip_connectivity(python_exe, pip_network)
 
-    transaction_dir.mkdir(parents=True, exist_ok=False)
     with _owned_transaction_preparation(
         transaction_dir,
         transaction_dir / "journal.json",
