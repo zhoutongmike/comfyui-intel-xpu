@@ -552,9 +552,6 @@ class PortableUpdaterOrchestrationTests(unittest.TestCase):
 
 
 
-if __name__ == "__main__":
-    unittest.main()
-
     def test_source_stage_uses_read_only_preparation_for_preflight(self):
         source = {"old_version": "0.49.0", "target_version": "0.50.0"}
         with patch("scripts.update_portable.prepare_source_update_read_only",
@@ -585,3 +582,9 @@ if __name__ == "__main__":
         prepare_mutating.assert_called_once()
         requirements.assert_called_once_with(Path("ComfyUI"), source)
         prepare_read_only.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
