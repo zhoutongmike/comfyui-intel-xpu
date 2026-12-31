@@ -379,6 +379,49 @@ def _recover_pending_transactions(
             )
 
 
+def _ensure_pip_connectivity(
+    python_exe: Path,
+    network: PipNetworkConfig,
+) -> None:
+    """Probe the effective PyPI index and let the user configure one override."""
+    def probe() -> None:
+        _run_command(
+            build_pip_connectivity_command(python_exe, network),
+            label="Test PyPI connectivity",
+        )
+
+    try:
+        probe()
+        return
+    except RuntimeError as direct_error:
+        print("PyPI connectivity test failed: " + redact_url_credentials(str(direct_error)))
+
+    while True:
+        try:
+            supplied_url = input(
+                "请输入代理 URL（路径不以 / 或 .git 结尾）或 PyPI 镜像 URL（路径以 / 结尾），回车取消："
+            ).strip()
+        except EOFError:
+            supplied_url = ""
+        if not supplied_url:
+            raise RuntimeError("PyPI connectivity configuration was cancelled.") from None
+        try:
+            mode = classify_network_url(supplied_url)
+        except RuntimeError:
+            print("请输入有效的 HTTP(S) 代理或 PyPI 镜像 URL。")
+            continue
+        if mode == "proxy":
+            network.proxy = supplied_url
+        else:
+            network.index_url = supplied_url
+        try:
+            probe()
+            return
+        except RuntimeError as exc:
+            print("PyPI connectivity test failed: " + redact_url_credentials(str(exc)))
+            print("Enter another proxy or PyPI mirror URL, or press Enter to cancel.")
+
+
 def _prepare_and_run_update(
     portable_root: Path,
     python_exe: Path,
@@ -424,49 +467,6 @@ def _prepare_and_run_update(
         "Source preflight complete: "
         f"v{source_record['old_version']} -> v{source_record['target_version']}"
     )
-
-def _ensure_pip_connectivity(
-    python_exe: Path,
-    network: PipNetworkConfig,
-) -> None:
-    """Probe the effective PyPI index and let the user configure one override."""
-    def probe() -> None:
-        _run_command(
-            build_pip_connectivity_command(python_exe, network),
-            label="Test PyPI connectivity",
-        )
-
-    try:
-        probe()
-        return
-    except RuntimeError as direct_error:
-        print("PyPI connectivity test failed: " + redact_url_credentials(str(direct_error)))
-
-    while True:
-        try:
-            supplied_url = input(
-                "请输入代理 URL（路径不以 / 或 .git 结尾）或 PyPI 镜像 URL（路径以 / 结尾），回车取消："
-            ).strip()
-        except EOFError:
-            supplied_url = ""
-        if not supplied_url:
-            raise RuntimeError("PyPI connectivity configuration was cancelled.") from None
-        try:
-            mode = classify_network_url(supplied_url)
-        except RuntimeError:
-            print("请输入有效的 HTTP(S) 代理或 PyPI 镜像 URL。")
-            continue
-        if mode == "proxy":
-            network.proxy = supplied_url
-        else:
-            network.index_url = supplied_url
-        try:
-            probe()
-            return
-        except RuntimeError as exc:
-            print("PyPI connectivity test failed: " + redact_url_credentials(str(exc)))
-            print("Enter another proxy or PyPI mirror URL, or press Enter to cancel.")
-
 
     transaction_id = (
         datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
