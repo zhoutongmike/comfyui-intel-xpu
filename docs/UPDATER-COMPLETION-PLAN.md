@@ -26,9 +26,19 @@ The following capabilities are already present in the development branch and are
 - The updater includes protected XPU dependency handling, wheel/artifact integrity checks, baseline certification, and exact rollback provenance safeguards.
 - The updater has already completed CI and local 0.49.0 → 0.50.0 upgrade validation. The resulting ComfyUI 0.50.0 instance started and both the Illustrious SDXL and Z-Image Turbo workflows completed successfully.
 
-### Known limitation to keep visible
+### Known Windows cleanup issue — outstanding follow-up
 
-On Windows, libgit2 may retain a handle to a fetched `.idx` file briefly. Scratch cleanup can then report WinError 5. The current behavior warns and leaves the updater-owned directory for a later cleanup attempt rather than incorrectly reporting a successful fetch as failed. This is a known cleanup limitation, not a reason to discard or redo the completed Git network implementation. Preserve safe ownership checks and do not delete unrelated directories.
+On Windows, libgit2 may retain a handle to a fetched `.idx` file briefly. Scratch cleanup can then fail with `WinError 5 (Access is denied)`. The current behavior warns and leaves the updater-owned directory for a later cleanup attempt rather than incorrectly reporting a successful fetch as failed.
+
+This is **not fully resolved**. Track it as an explicit follow-up: investigate the handle lifetime and cleanup timing, then implement and test a bounded, safe cleanup strategy. It must:
+- Retry deletion only for paths demonstrably owned by this updater.
+- Use bounded retries/backoff and stop when the handle remains unavailable; never hang the updater.
+- Preserve the successful fetch result when cleanup alone fails.
+- Keep failed-to-delete paths discoverable for a later cleanup attempt.
+- Never force-delete, take ownership of, or remove unrelated/user data.
+- Include Windows-specific regression tests that reproduce a temporarily locked pack/index file and verify both eventual cleanup and safe give-up behavior.
+
+Do not confuse this issue with the Portable-wide updater process lock: that lock is already implemented and its tests must remain passing.
 
 ## 3. Agreed network policy
 
@@ -58,6 +68,19 @@ Keep the network behavior deliberately simple:
 ### 3.4 GitHub connection failure
 
 The existing GitHub direct-fetch fallback remains in place: ask the user for a proxy URL or GitHub acceleration mirror, classify it using the already implemented agreed URL-suffix convention, and retry using only the selected mode. Do not add another type-selection menu or automatic proxy/mirror cross-fallback.
+
+### 3.5 Bilingual network prompts and diagnostics — outstanding
+
+All user-facing network-failure interactions must be bilingual Chinese and English, with Chinese presented first and the English translation immediately alongside or below it. This is particularly important for users in mainland China, who may encounter GitHub/PyPI connectivity problems more frequently.
+
+Apply this consistently to:
+- GitHub direct-fetch failure and the prompt for a proxy/mirror URL.
+- GitHub proxy/mirror test failure and the prompt to enter another URL or cancel.
+- PyPI connectivity failure and the prompt for a proxy/PyPI index or cancellation.
+- Configured proxy/mirror connection-test failures.
+- The stage-local retry/exit prompt and any concise network-related diagnostic needed to make the next action clear.
+
+Keep prompts concise and preserve the existing interaction semantics. Do not change URL classification, introduce a new menu, or silently switch network modes. Technical names, URLs, exception details, and command output may remain unchanged; the surrounding explanation and action prompt must be bilingual.
 
 ## 4. Remaining work
 
@@ -106,13 +129,14 @@ Examples:
 - If pip connectivity or a pip network operation fails during the dependency stage and the user chooses retry, clean up resources owned by that dependency-stage attempt and rerun the dependency stage. Do not fetch or apply ComfyUI source again if that earlier stage already completed successfully.
 - A completed earlier stage remains completed and is not repeated by a later stage retry.
 
-Use this exact retry/exit prompt for a failed network operation:
+Use this bilingual retry/exit prompt for a failed network operation:
 
 ```text
-网络连接失败，重新执行更新流程(Y)或退出(N)
+网络连接失败，重新执行当前阶段(Y)或退出(N)
+Network connection failed. Retry the current stage (Y) or exit (N).
 ```
 
-In this context, “重新执行更新流程” means rerun the current failed stage, not restart the full updater.
+In this context, retry means rerun only the current failed stage, not restart the full updater.
 
 #### Failure after mutation has started
 
@@ -172,6 +196,7 @@ Add focused tests first, then integration tests. At minimum cover:
 - Failure after partial package mutation invokes the established rollback/recovery path before retry.
 - Cleanup tolerates transient Windows file locks without deleting unrelated paths.
 - A failed configured retry returns to the user rather than silently switching modes or looping forever.
+- All network failure, URL-entry, retry, and cancellation prompts are bilingual Chinese/English, with Chinese first.
 
 ### Regression and real-machine validation
 - Existing unit and workflow suites continue to pass on Windows / Python 3.13.
@@ -196,7 +221,10 @@ Proceed incrementally and test each step before moving on:
 7. Add retry, cancellation, cleanup, and partial-mutation regression tests.
 8. Run the full Windows CI suite.
 9. Perform local real-network scenarios and one complete end-to-end updater run.
-10. Review documentation and mark this plan complete only when the acceptance criteria are met.
+9.1. Add and verify bilingual Chinese/English network prompts for GitHub and PyPI failure, proxy/mirror testing, retry, and cancellation.
+10. Investigate and resolve (or explicitly document a justified safe limitation for) the Windows libgit2 scratch-directory cleanup issue, with bounded cleanup retries and Windows regression tests.
+11. Review operator documentation, including bilingual prompt behavior and the Windows cleanup limitation.
+12. Mark this plan complete only after all acceptance criteria, Windows lock follow-up, and final CI checks are satisfied.
 
 ## 7. Explicit non-goals
 
