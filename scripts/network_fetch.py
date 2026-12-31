@@ -60,6 +60,8 @@ def _worker_main(argv: list[str]) -> int:
         return 1
     finally:
         remote = None
+        if repo is not None:
+            repo.free()
         repo = None
         gc.collect()
 
@@ -140,15 +142,16 @@ def fetch_release_tag(
         shutil.copytree(source_objects, destination_objects, dirs_exist_ok=True)
 
         tag_ref = f"refs/tags/v{version}"
-        tag_reference = repo.references.create(tag_ref, repo.revparse_single(tag_ref).id, force=True) if False else None
         # Import the tag reference separately after its target object is present.
         source_repo = pygit2.Repository(str(bare_path))
+        source_tag = None
         try:
             source_tag = source_repo.lookup_reference(tag_ref)
             source_target = source_tag.target
             repo.references.create(tag_ref, source_target, force=True)
         finally:
             source_tag = None
+            source_repo.free()
             source_repo = None
             gc.collect()
 
