@@ -389,6 +389,15 @@ def validate_network_options(
         raise RuntimeError("--mirror URL path must end with '/' or '.git'.")
 
 
+def resolve_mirror_remote_url(mirror: str) -> str:
+    """Resolve a mirror prefix or a complete mirrored repository URL."""
+    if urlparse(mirror).path.endswith(".git"):
+        return mirror
+    if not urlparse(mirror).path.endswith("/"):
+        raise RuntimeError("Mirror URL must end its path with '/' or '.git'.")
+    return f"{mirror}https://github.com/Comfy-Org/ComfyUI.git"
+
+
 def _fetch_with_network_option(
     repo: pygit2.Repository,
     remote: pygit2.Remote,
@@ -401,8 +410,9 @@ def _fetch_with_network_option(
         print("Retrying through the supplied proxy ...")
         fetch_tag(remote, version, proxy=proxy)
     elif mirror is not None:
+        mirror_remote_url = resolve_mirror_remote_url(mirror)
         print("Retrying through the supplied GitHub mirror ...")
-        mirror_remote = repo.remotes.create_anonymous(mirror)
+        mirror_remote = repo.remotes.create_anonymous(mirror_remote_url)
         fetch_tag(mirror_remote, version)
 
 
