@@ -24,6 +24,9 @@ CONNECT_TIMEOUT_MS = 15_000
 SERVER_TIMEOUT_MS = 30_000
 FETCH_TIMEOUT_SECONDS = 180
 OFFICIAL_REPOSITORY_URL = "https://github.com/Comfy-Org/ComfyUI.git"
+SCRATCH_PREFIX = "comfyui-git-fetch-"
+SCRATCH_MARKER = ".comfyui-updater-owned"
+SCRATCH_MARKER_CONTENT = "ComfyUI updater isolated Git fetch scratch directory v1\\n"
 
 
 def redact_error(message: str) -> str:
@@ -70,6 +73,76 @@ def _worker_main(argv: list[str]) -> int:
         gc.collect()
 
 
+def _remove_scratch_directory(path: Path, *, attempts: int = 6) -> OSError | None:
+    """Remove one updater-owned scratch directory with transient-lock retries."""
+    import time
+
+    cleanup_error = None
+    for attempt in range(attempts):
+        try:
+            shutil.rmtree(path)
+            return None
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            cleanup_error = exc
+            if attempt + 1 < attempts:
+                time.sleep(0.2 * (2 ** attempt))
+    return cleanup_error
+
+
+def cleanup_stale_scratch_directories(
+    scratch_parent: str | Path | None = None,
+) -> tuple[int, int]:
+    """Retry cleanup only for marked scratch directories directly under the parent.
+
+    A candidate must have the updater's exact prefix, be a real directory (not
+    a symlink), resolve directly beneath the selected parent, and contain the
+    exact ownership marker written when it was created.
+    """
+    parent = Path(scratch_parent) if scratch_parent is not None else Path(tempfile.gettempdir())
+    parent = parent.resolve()
+    cleaned = 0
+    retained = 0
+
+    try:
+        candidates = list(parent.glob(f"{SCRATCH_PREFIX}*"))
+    except OSError as exc:
+        print(f"WARNING: could not scan updater Git scratch directory: {exc}", file=sys.stderr)
+        return cleaned, 1
+
+    for candidate in candidates:
+        try:
+            if candidate.is_symlink() or not candidate.is_dir():
+                continue
+            resolved = candidate.resolve()
+            if resolved.parent != parent or not resolved.name.startswith(SCRATCH_PREFIX):
+                continue
+            marker = candidate / SCRATCH_MARKER
+            if marker.is_symlink() or not marker.is_file():
+                continue
+            if marker.read_text(encoding="utf-8") != SCRATCH_MARKER_CONTENT:
+                continue
+            error = _remove_scratch_directory(candidate)
+            if error is None:
+                cleaned += 1
+            else:
+                retained += 1
+                print(
+                    "WARNING: updater-owned Git scratch directory remains locked; "
+                    f"will retry on a later run: {candidate} ({error})",
+                    file=sys.stderr,
+                )
+        except OSError as exc:
+            retained += 1
+            print(
+                "WARNING: could not inspect or clean updater Git scratch directory; "
+                f"will retry on a later run: {candidate} ({exc})",
+                file=sys.stderr,
+            )
+    return cleaned, retained
+
+
 def fetch_release_tag(
     repo: pygit2.Repository,
     version: str,
@@ -83,7 +156,12 @@ def fetch_release_tag(
     if not isinstance(timeout, int) or timeout <= 0:
         raise ValueError("Fetch timeout must be a positive integer.")
 
-    scratch = Path(tempfile.mkdtemp(prefix="comfyui-git-fetch-", dir=scratch_parent))
+    # Recover directories left behind by a previous process before creating
+    # another isolated fetch workspace.
+    cleanup_stale_scratch_directories(scratch_parent)
+    scratch = Path(tempfile.mkdtemp(prefix=SCRATCH_PREFIX, dir=scratch_parent))
+    marker = scratch / SCRATCH_MARKER
+    marker.write_text(SCRATCH_MARKER_CONTENT, encoding="utf-8")
     bare_path = scratch / "objects.git"
     command = [
         sys.executable,
@@ -160,21 +238,11 @@ def fetch_release_tag(
         # Retry transient Windows sharing/AV locks. Cleanup failure must never
         # turn a completed and imported fetch into a false network failure.
         gc.collect()
-        cleanup_error = None
-        for attempt in range(6):
-            try:
-                shutil.rmtree(scratch)
-                cleanup_error = None
-                break
-            except OSError as exc:
-                cleanup_error = exc
-                if attempt < 5:
-                    import time
-                    time.sleep(0.2 * (2 ** attempt))
+        cleanup_error = _remove_scratch_directory(scratch)
         if cleanup_error is not None:
             print(
-                "WARNING: fetched Git scratch directory could not be removed; "
-                f"it is safe to delete later: {scratch} ({cleanup_error})",
+                "WARNING: updater-owned Git scratch directory could not be removed; "
+                f"it will be retried on a later run: {scratch} ({cleanup_error})",
                 file=sys.stderr,
             )
 
