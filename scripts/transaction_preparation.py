@@ -11,6 +11,8 @@ from pathlib import Path
 
 from pip._vendor.packaging.utils import canonicalize_name
 
+from scripts.pip_network import PipNetworkConfig, pip_network_args
+
 from scripts.dependency_update import protected_versions
 
 
@@ -123,11 +125,25 @@ def write_artifact_requirement_files(
     return target_path, rollback_path
 
 
+def build_pip_connectivity_command(
+    python_exe: Path,
+    network: PipNetworkConfig | None = None,
+) -> list[str]:
+    """Check index access without installing or changing any distributions."""
+    return [
+        str(python_exe), "-m", "pip", "index", "versions", "pip",
+        "--disable-pip-version-check",
+        "--no-input",
+        *pip_network_args(network),
+    ]
+
+
 def build_pip_dry_run_command(
     python_exe: Path,
     requirements_file: Path,
     constraints_file: Path,
     report_file: Path,
+    network: PipNetworkConfig | None = None,
 ) -> list[str]:
     """Resolve the complete upstream dependency set without installing it."""
     return [
@@ -137,6 +153,7 @@ def build_pip_dry_run_command(
         "--dry-run",
         "--only-binary=:all:",
         "--report", str(report_file),
+        *pip_network_args(network),
         "-r", str(requirements_file),
         "-c", str(constraints_file),
     ]
@@ -146,6 +163,7 @@ def build_pip_download_command(
     python_exe: Path,
     requirements_file: Path,
     artifact_dir: Path,
+    network: PipNetworkConfig | None = None,
 ) -> list[str]:
     """Download pinned wheels only; caller must verify every reported SHA256."""
     return [
@@ -156,6 +174,7 @@ def build_pip_download_command(
         "--require-hashes",
         "--only-binary=:all:",
         "--dest", str(artifact_dir),
+        *pip_network_args(network),
         "-r", str(requirements_file),
     ]
 
