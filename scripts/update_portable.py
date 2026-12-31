@@ -394,6 +394,7 @@ def _prepare_and_run_update(
     mirror: str | None = None,
     pip_network: PipNetworkConfig | None = None,
 ) -> None:
+    pip_network = pip_network or PipNetworkConfig()
     print(f"Current Portable Python: {python_exe}")
     print(f"ComfyUI target release: v{target_version}")
 
@@ -476,7 +477,7 @@ def _ensure_pip_connectivity(
     target_dir = transaction_dir / "target-wheels"
     rollback_dir = transaction_dir / "rollback-wheels"
     report_path = transaction_dir / "pip-install-report.json"
-    _ensure_pip_connectivity(python_exe, pip_network or PipNetworkConfig())
+    _ensure_pip_connectivity(python_exe, pip_network)
 
     transaction_dir.mkdir(parents=True, exist_ok=False)
 
