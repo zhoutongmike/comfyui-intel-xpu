@@ -7,6 +7,7 @@ from argparse import Namespace
 from pathlib import Path
 from unittest.mock import patch
 
+from scripts.pip_network import PipNetworkConfig
 from scripts.update_portable import (
     _build_baseline_candidate,
     _expected_rollback_hashes,
@@ -59,7 +60,8 @@ class PortableUpdaterOrchestrationTests(unittest.TestCase):
             root = Path(directory)
             args = Namespace(portable_root=root, version="0.51.0",
                 manifest=root / "manifest.json", state_dir=root / "state",
-                preflight_only=True)
+                preflight_only=True, proxy=None,
+                mirror="https://mirror.example/ComfyUI.git")
             with patch("scripts.update_portable.parse_args", return_value=args), \
                  patch("scripts.update_portable._portable_paths",
                        return_value=(root, root / "python.exe", root / "ComfyUI")), \
@@ -70,6 +72,10 @@ class PortableUpdaterOrchestrationTests(unittest.TestCase):
                 self.assertEqual(run(), 0)
             recover.assert_not_called()
             self.assertTrue(prepare.call_args.kwargs["preflight_only"])
+            self.assertEqual(prepare.call_args.kwargs["mirror"], args.mirror)
+            self.assertEqual(
+                prepare.call_args.kwargs["pip_network"], PipNetworkConfig()
+            )
 
     def test_preflight_ready_verifies_artifacts_without_mutating_source_or_environment(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -103,6 +109,10 @@ class PortableUpdaterOrchestrationTests(unittest.TestCase):
             target_artifacts = [{"filename": "sample_package-2.0-py3-none-any.whl"}]
             rollback_artifacts = [{"filename": "sample_package-1.0-py3-none-any.whl"}]
             commands = []
+            pip_network = PipNetworkConfig(
+                proxy="http://127.0.0.1:8080",
+                index_url="https://pypi.example/simple",
+            )
 
             def run_command(command, *, label):
                 commands.append((command, label))
@@ -120,12 +130,12 @@ class PortableUpdaterOrchestrationTests(unittest.TestCase):
             with patch("scripts.update_portable.read_managed_artifact_baseline_payload", return_value=None), \
                  patch("scripts.update_portable.prepare_source_update_read_only", return_value=(source, "sample-package==2.0\\n")), \
                  patch("scripts.update_portable.write_requirement_plan", side_effect=write_requirements), \
-                 patch("scripts.update_portable.build_pip_dry_run_command", return_value=["python", "pip", "--dry-run"]), \
+                 patch("scripts.update_portable.build_pip_dry_run_command", return_value=["python", "pip", "--dry-run"]) as dry_run_builder, \
                  patch("scripts.update_portable._run_command", side_effect=run_command), \
                  patch("scripts.update_portable.build_transaction_plan_from_environment", return_value=plan), \
                  patch("scripts.transaction_preparation.validate_preparation_plan"), \
                  patch("scripts.update_portable.write_artifact_requirement_files", return_value=(root / "target.txt", root / "rollback.txt")), \
-                 patch("scripts.update_portable.build_pip_download_command", side_effect=[["python", "download-target"], ["python", "download-rollback"]]), \
+                 patch("scripts.update_portable.build_pip_download_command", side_effect=[["python", "download-target"], ["python", "download-rollback"]]) as download_builder, \
                  patch("scripts.update_portable.verify_install_artifacts", return_value=target_artifacts) as verify_target, \
                  patch("scripts.update_portable.verify_rollback_artifacts", return_value=rollback_artifacts) as verify_rollback, \
                  patch("scripts.update_portable._installed_versions", return_value={"sample-package": "1.0"}), \
@@ -138,9 +148,21 @@ class PortableUpdaterOrchestrationTests(unittest.TestCase):
                 _prepare_and_run_update(
                     portable, python, comfyui, "0.51.0", manifest_path,
                     manifest, state, baseline, preflight_only=True,
+                    pip_network=pip_network,
                 )
 
             verify_target.assert_called_once()
+            dry_run_builder.assert_called_once()
+            self.assertIs(dry_run_builder.call_args.args[4], pip_network)
+            self.assertEqual(download_builder.call_count, 2)
+            for call in download_builder.call_args_list:
+                self.assertIs(call.args[3], pip_network)
+
+            connectivity_command = commands[0][0]
+            self.assertIn("--proxy", connectivity_command)
+            self.assertIn("http://127.0.0.1:8080", connectivity_command)
+            self.assertIn("--index-url", connectivity_command)
+            self.assertIn("https://pypi.example/simple", connectivity_command)
             verify_rollback.assert_called_once()
             run_transaction.assert_not_called()
             source_operations.assert_not_called()
