@@ -611,7 +611,7 @@ def parse_args() -> argparse.Namespace:
 def run() -> int:
     args = parse_args()
     from scripts.update_comfyui import validate_network_options
-    validate_network_options(args.proxy, args.mirror)
+    validate_network_options(getattr(args, "proxy", None), getattr(args, "mirror", None))
     portable_root, python_exe, comfyui_dir = _portable_paths(args.portable_root)
     manifest_path = args.manifest.expanduser().resolve()
     manifest = load_runtime_manifest(manifest_path)
