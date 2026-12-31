@@ -52,9 +52,8 @@ class TransactionLockError(RuntimeError):
 
 
 @contextmanager
-def _transaction_lock(journal_path: Path):
-    """Hold an OS-level, non-blocking exclusive lock for one transaction journal."""
-    lock_path = journal_path.parent / ".comfyui-update.lock"
+def _exclusive_file_lock(lock_path: Path, *, scope: str):
+    """Hold an OS-level, non-blocking exclusive lock on one persistent lock file."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     stream = lock_path.open("a+b")
     locked = False
@@ -62,7 +61,7 @@ def _transaction_lock(journal_path: Path):
         # msvcrt.locking locks a byte range and requires that byte to exist.
         if lock_path.stat().st_size == 0:
             stream.seek(0)
-            stream.write(b"\0")
+            stream.write(b"\\0")
             stream.flush()
         stream.seek(0)
         try:
@@ -75,7 +74,7 @@ def _transaction_lock(journal_path: Path):
             locked = True
         except (OSError, BlockingIOError) as exc:
             raise TransactionLockError(
-                f"Another update or recovery process holds the transaction lock: {lock_path}"
+                f"Another updater process holds the {scope} lock: {lock_path}"
             ) from exc
         yield
     finally:
@@ -88,6 +87,22 @@ def _transaction_lock(journal_path: Path):
                 import fcntl
                 fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
         stream.close()
+
+
+@contextmanager
+def updater_lock(portable_root: Path):
+    """Serialize the complete updater lifecycle for one Portable installation."""
+    lock_path = Path(portable_root).resolve() / ".comfyui-intel-xpu-updater.lock"
+    with _exclusive_file_lock(lock_path, scope="Portable updater"):
+        yield
+
+
+@contextmanager
+def _transaction_lock(journal_path: Path):
+    """Hold an OS-level, non-blocking exclusive lock for one transaction journal."""
+    lock_path = journal_path.parent / ".comfyui-update.lock"
+    with _exclusive_file_lock(lock_path, scope="transaction"):
+        yield
 
 
 def _record_failure(path: Path, error: BaseException) -> None:
