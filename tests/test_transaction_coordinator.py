@@ -12,6 +12,7 @@ from pathlib import Path
 from scripts.transaction_coordinator import (
     TransactionLockError,
     _transaction_lock,
+    updater_lock,
     recover_transaction,
     run_transaction,
 )
@@ -1281,6 +1282,58 @@ raise AssertionError("expected abrupt process exit")
             self.assertEqual(effect_count.read_text(encoding="ascii"), "1")
             self.assertEqual(load_transaction_journal(journal_path)["phase"], "rolled_back")
 
+
+    def test_updater_lock_rejects_a_second_process_for_same_portable_root(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "Portable"
+            root.mkdir()
+            code = (
+                "import sys; from pathlib import Path; "
+                "from scripts.transaction_coordinator import updater_lock; "
+                "lock = updater_lock(Path(sys.argv[1])); "
+                "lock.__enter__(); print('LOCKED', flush=True); "
+                "sys.stdin.readline(); lock.__exit__(None, None, None)"
+            )
+            child = subprocess.Popen(
+                [sys.executable, "-c", code, str(root)],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            try:
+                self.assertEqual(child.stdout.readline().strip(), "LOCKED")
+                with self.assertRaises(TransactionLockError):
+                    with updater_lock(root):
+                        self.fail("a second updater for the same Portable root must be rejected")
+            finally:
+                if child.poll() is None:
+                    child.stdin.write("\n")
+                    child.stdin.flush()
+                    child.wait(timeout=10)
+                child.stdin.close()
+                child.stdout.close()
+                child.stderr.close()
+
+    def test_updater_lock_is_scoped_to_portable_root(self):
+        with tempfile.TemporaryDirectory() as temp:
+            first = Path(temp) / "Portable"
+            second = Path(temp) / "OtherPortable"
+            first.mkdir()
+            second.mkdir()
+            with updater_lock(first):
+                with updater_lock(second):
+                    pass
+
+    def test_updater_lock_is_released_after_exception(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "Portable"
+            root.mkdir()
+            with self.assertRaisesRegex(RuntimeError, "simulated failure"):
+                with updater_lock(root):
+                    raise RuntimeError("simulated failure")
+            with updater_lock(root):
+                pass
 
     def test_transaction_lock_rejects_a_second_process(self):
         with tempfile.TemporaryDirectory() as temp:
