@@ -443,6 +443,15 @@ def _sanitize_pip_report(report: dict) -> dict:
     return sanitized
 
 
+def _write_sanitized_pip_report(report_path: Path, report: dict) -> None:
+    """Persist a sanitized pip report as valid JSON with a trailing newline."""
+    safe_report = _sanitize_pip_report(report)
+    report_path.write_text(
+        json.dumps(safe_report, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+
+
 def _sanitize_plan_artifact_urls(plan: dict) -> None:
     """Remove URL user-info, query strings, and fragments before persistence."""
     for item in plan.get("install", []):
@@ -536,11 +545,7 @@ def _prepare_and_run_update(
         report = json.loads(report_path.read_text(encoding="utf-8"))
         if not isinstance(report, dict):
             raise json.JSONDecodeError("pip report root must be an object", "", 0)
-        safe_report = _sanitize_pip_report(report)
-        report_path.write_text(
-            json.dumps(safe_report, indent=2, sort_keys=True) + "\\n",
-            encoding="utf-8",
-        )
+        _write_sanitized_pip_report(report_path, report)
     except (OSError, json.JSONDecodeError) as exc:
         try:
             report_path.unlink(missing_ok=True)
