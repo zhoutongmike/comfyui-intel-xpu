@@ -603,7 +603,7 @@ class PortableUpdaterOrchestrationTests(unittest.TestCase):
                         self.fail("dependency stage must not yield after probe failure")
             self.assertFalse((state / "transactions" / "attempt-0-50-0").exists())
 
-    def test_dependency_stage_keeps_directory_alive_while_yielded(self):
+    def test_dependency_stage_cleans_directory_when_requirement_planning_fails(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             state = root / "state"
