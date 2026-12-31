@@ -376,24 +376,70 @@ def redact_url_credentials(message: str) -> str:
     redacted = re.sub(r"(#)[^\s]*", r"\1[REDACTED]", redacted)
     return redacted
 
+def validate_network_options(
+    proxy: str | None = None,
+    mirror: str | None = None,
+) -> None:
+    """Validate explicit CLI network modes without changing their classification."""
+    if proxy is not None and mirror is not None:
+        raise RuntimeError("Specify either --proxy or --mirror, not both.")
+    if proxy is not None and classify_network_url(proxy) != "proxy":
+        raise RuntimeError("--proxy URL must not end its path with '/' or '.git'.")
+    if mirror is not None and classify_network_url(mirror) != "mirror":
+        raise RuntimeError("--mirror URL path must end with '/' or '.git'.")
+
+
+def _fetch_with_network_option(
+    repo: pygit2.Repository,
+    remote: pygit2.Remote,
+    version: str,
+    *,
+    proxy: str | None = None,
+    mirror: str | None = None,
+) -> None:
+    if proxy is not None:
+        print("Retrying through the supplied proxy ...")
+        fetch_tag(remote, version, proxy=proxy)
+    elif mirror is not None:
+        print("Retrying through the supplied GitHub mirror ...")
+        mirror_remote = repo.remotes.create_anonymous(mirror)
+        fetch_tag(mirror_remote, version)
+
+
 def obtain_release_tag(
     repo: pygit2.Repository,
     remote: pygit2.Remote,
     version: str,
+    *,
+    proxy: str | None = None,
+    mirror: str | None = None,
 ) -> pygit2.Commit:
-    """Fetch a release tag directly, then offer one auto-detected network option."""
+    """Fetch directly first, then use an explicit or interactively detected option."""
+    validate_network_options(proxy, mirror)
     tag_name = f"v{version}"
     print(f"Fetching official release tag {tag_name} ...")
 
     try:
         fetch_tag(remote, version)
     except Exception as direct_error:
+        if proxy is not None or mirror is not None:
+            mode = "proxy" if proxy is not None else "GitHub mirror"
+            try:
+                _fetch_with_network_option(
+                    repo, remote, version, proxy=proxy, mirror=mirror
+                )
+            except Exception as retry_error:
+                raise RuntimeError(
+                    f"Configured {mode} fetch failed: "
+                    f"{redact_url_credentials(str(retry_error))}"
+                ) from None
+            return resolve_release_tag(repo, version)
+
         prompt = (
             "直连Github失败，请输入代理地址（末尾不要带/）或加速镜像地址（以/或者.git结尾)：\n"
             "Direct connection to GitHub failed. Enter a proxy URL (without a trailing /) "
             "or a GitHub mirror URL (ending in / or .git):\n"
         )
-
         while True:
             try:
                 supplied_url = input(prompt).strip()
@@ -415,12 +461,13 @@ def obtain_release_tag(
 
             try:
                 if mode == "proxy":
-                    print("Retrying through the supplied proxy ...")
-                    fetch_tag(remote, version, proxy=supplied_url)
+                    _fetch_with_network_option(
+                        repo, remote, version, proxy=supplied_url
+                    )
                 else:
-                    print("Retrying through the supplied GitHub mirror ...")
-                    mirror_remote = repo.remotes.create_anonymous(supplied_url)
-                    fetch_tag(mirror_remote, version)
+                    _fetch_with_network_option(
+                        repo, remote, version, mirror=supplied_url
+                    )
             except Exception as retry_error:
                 mode_label = "proxy" if mode == "proxy" else "GitHub mirror"
                 print(
@@ -430,8 +477,6 @@ def obtain_release_tag(
                 print("Enter another network URL, or press Enter to cancel.")
                 continue
 
-            # Resolve only after a successful fetch. A missing or invalid tag is
-            # a release-data error, not a network error, and must not prompt again.
             return resolve_release_tag(repo, version)
 
     return resolve_release_tag(repo, version)
