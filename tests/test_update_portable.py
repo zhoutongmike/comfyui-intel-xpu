@@ -13,6 +13,7 @@ from scripts.update_portable import (
     _owned_transaction_preparation,
     _expected_rollback_hashes,
     _rollback_callback,
+    _prepare_source_stage,
     parse_args,
     run,
 )
@@ -553,3 +554,34 @@ class PortableUpdaterOrchestrationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_source_stage_uses_read_only_preparation_for_preflight(self):
+        source = {"old_version": "0.49.0", "target_version": "0.50.0"}
+        with patch("scripts.update_portable.prepare_source_update_read_only",
+                   return_value=(source, "requirements")) as prepare_read_only, \
+             patch("scripts.update_portable.prepare_source_update") as prepare_mutating:
+            result = _prepare_source_stage(
+                Path("portable"), Path("ComfyUI"), "0.50.0", Path("state"),
+                preflight_only=True, proxy=None, mirror=None,
+                pip_network=PipNetworkConfig(),
+            )
+        self.assertEqual(result, (source, "requirements"))
+        prepare_read_only.assert_called_once()
+        prepare_mutating.assert_not_called()
+
+    def test_source_stage_uses_mutating_preparation_for_update(self):
+        source = {"old_version": "0.49.0", "target_version": "0.50.0"}
+        with patch("scripts.update_portable.prepare_source_update",
+                   return_value=source) as prepare_mutating, \
+             patch("scripts.update_portable._target_requirements_text",
+                   return_value="requirements") as requirements, \
+             patch("scripts.update_portable.prepare_source_update_read_only") as prepare_read_only:
+            result = _prepare_source_stage(
+                Path("portable"), Path("ComfyUI"), "0.50.0", Path("state"),
+                preflight_only=False, proxy="http://127.0.0.1:8080",
+                mirror=None, pip_network=PipNetworkConfig(proxy="http://127.0.0.1:8080"),
+            )
+        self.assertEqual(result, (source, "requirements"))
+        prepare_mutating.assert_called_once()
+        requirements.assert_called_once_with(Path("ComfyUI"), source)
+        prepare_read_only.assert_not_called()
