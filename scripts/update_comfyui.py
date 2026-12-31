@@ -60,6 +60,9 @@ def parse_args() -> argparse.Namespace:
         required=True,
         help="Exact official ComfyUI release version, for example 0.50.0.",
     )
+    network_group = parser.add_mutually_exclusive_group()
+    network_group.add_argument("--proxy", help="HTTP(S) proxy URL for Git fetch.")
+    network_group.add_argument("--mirror", help="GitHub mirror URL ending in / or .git.")
     return parser.parse_args()
 
 
@@ -401,96 +404,59 @@ def resolve_mirror_remote_url(mirror: str) -> str:
 
 
 def _fetch_with_network_option(
-    repo: pygit2.Repository,
-    remote: pygit2.Remote,
-    version: str,
-    *,
-    proxy: str | None = None,
-    mirror: str | None = None,
+    repo: pygit2.Repository, remote: pygit2.Remote, version: str,
+    *, proxy: str | None = None, mirror: str | None = None,
 ) -> None:
-    if proxy is not None:
-        print("Retrying through the supplied proxy ...")
-        fetch_tag(remote, version, proxy=proxy)
-    elif mirror is not None:
-        mirror_remote_url = resolve_mirror_remote_url(mirror)
-        print("Retrying through the supplied GitHub mirror ...")
-        mirror_remote = repo.remotes.create_anonymous(mirror_remote_url)
-        fetch_tag(mirror_remote, version)
+    remote_url = remote.url if mirror is None else resolve_mirror_remote_url(mirror)
+    network_fetch.fetch_release_tag(repo, version, remote_url=remote_url, proxy=proxy)
 
 
 def obtain_release_tag(
-    repo: pygit2.Repository,
-    remote: pygit2.Remote,
-    version: str,
-    *,
-    proxy: str | None = None,
-    mirror: str | None = None,
+    repo: pygit2.Repository, remote: pygit2.Remote, version: str,
+    *, proxy: str | None = None, mirror: str | None = None,
 ) -> pygit2.Commit:
-    """Fetch directly first, then use an explicit or interactively detected option."""
+    """Fetch release tags in isolation; explicit network options take priority."""
     validate_network_options(proxy, mirror)
-    tag_name = f"v{version}"
-    print(f"Fetching official release tag {tag_name} ...")
+    if proxy is not None or mirror is not None:
+        mode = "proxy" if proxy is not None else "GitHub mirror"
+        try:
+            _fetch_with_network_option(repo, remote, version, proxy=proxy, mirror=mirror)
+        except Exception as exc:
+            raise RuntimeError(f"Configured {mode} fetch failed: {redact_url_credentials(str(exc))}") from None
+        return resolve_release_tag(repo, version)
 
+    print(f"Fetching official release tag v{version} ...")
     try:
-        fetch_tag(remote, version)
+        _fetch_with_network_option(repo, remote, version)
     except Exception as direct_error:
-        if proxy is not None or mirror is not None:
-            mode = "proxy" if proxy is not None else "GitHub mirror"
-            try:
-                _fetch_with_network_option(
-                    repo, remote, version, proxy=proxy, mirror=mirror
-                )
-            except Exception as retry_error:
-                raise RuntimeError(
-                    f"Configured {mode} fetch failed: "
-                    f"{redact_url_credentials(str(retry_error))}"
-                ) from None
-            return resolve_release_tag(repo, version)
-
         prompt = (
-            "直连Github失败，请输入代理地址（末尾不要带/）或加速镜像地址（以/或者.git结尾)：\n"
+            "直连Github失败，请输入代理地址（末尾不要带/）或加速镜像地址（以/或者.git结尾)：\\n"
             "Direct connection to GitHub failed. Enter a proxy URL (without a trailing /) "
-            "or a GitHub mirror URL (ending in / or .git):\n"
+            "or a GitHub mirror URL (ending in / or .git):\\n"
         )
         while True:
             try:
                 supplied_url = input(prompt).strip()
             except EOFError:
                 supplied_url = ""
-
             if not supplied_url:
-                raise RuntimeError(
-                    "GitHub fetch was cancelled. No source files were changed. "
-                    f"Initial network error: {redact_url_credentials(str(direct_error))}"
-                ) from None
-
+                raise RuntimeError("GitHub fetch was cancelled. No source files were changed. "
+                                   f"Initial network error: {redact_url_credentials(str(direct_error))}") from None
             try:
                 mode = classify_network_url(supplied_url)
             except RuntimeError:
-                raise RuntimeError(
-                    "The supplied network URL must be a valid HTTP(S) URL."
-                ) from None
-
+                raise RuntimeError("The supplied network URL must be a valid HTTP(S) URL.") from None
             try:
                 if mode == "proxy":
-                    _fetch_with_network_option(
-                        repo, remote, version, proxy=supplied_url
-                    )
+                    _fetch_with_network_option(repo, remote, version, proxy=supplied_url)
                 else:
-                    _fetch_with_network_option(
-                        repo, remote, version, mirror=supplied_url
-                    )
+                    _fetch_with_network_option(repo, remote, version, mirror=supplied_url)
             except Exception as retry_error:
-                mode_label = "proxy" if mode == "proxy" else "GitHub mirror"
-                print(
-                    f"{mode_label} fetch failed: "
-                    f"{redact_url_credentials(str(retry_error))}"
-                )
+                label = "proxy" if mode == "proxy" else "GitHub mirror"
+                print(f"{label} fetch failed: {redact_url_credentials(str(retry_error))}")
                 print("Enter another network URL, or press Enter to cancel.")
                 continue
-
             return resolve_release_tag(repo, version)
-
     return resolve_release_tag(repo, version)
 
 def checkout_detached(repo: pygit2.Repository, commit: pygit2.Commit) -> None:
@@ -554,7 +520,9 @@ def run() -> int:
 
     # Network access happens before creating a backup branch or touching the worktree.
     # A failed fetch must never trigger a source rollback.
-    target_commit = obtain_release_tag(repo, remote, target_version)
+    target_commit = obtain_release_tag(
+        repo, remote, target_version, proxy=args.proxy, mirror=args.mirror
+    )
 
     # Check both revisions before creating a rollback branch or touching the worktree.
     # FORCE rollback can overwrite ignored files if either tree tracks an overlapping path.
