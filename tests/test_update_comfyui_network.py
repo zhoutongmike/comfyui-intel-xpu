@@ -59,6 +59,38 @@ class NetworkFetchTests(unittest.TestCase):
         self.assertEqual(fetch.call_count, 2)
         self.assertEqual(fetch.call_args_list[1].kwargs, {"proxy": proxy})
 
+    def test_mirror_prefix_is_expanded_to_official_repository_url(self):
+        self.assertEqual(
+            updater.resolve_mirror_remote_url("https://gh-proxy.com/"),
+            "https://gh-proxy.com/https://github.com/Comfy-Org/ComfyUI.git",
+        )
+
+    def test_complete_mirror_repository_url_is_used_unchanged(self):
+        mirror = "https://mirror.example/ComfyUI.git"
+        self.assertEqual(updater.resolve_mirror_remote_url(mirror), mirror)
+
+    def test_mirror_prefix_fetch_uses_temporary_expanded_remote(self):
+        repo = MagicMock()
+        remote = MagicMock()
+        mirror_remote = MagicMock()
+        repo.remotes.create_anonymous.return_value = mirror_remote
+        mirror = "https://gh-proxy.com/"
+        with patch.object(
+            updater, "fetch_tag",
+            side_effect=[RuntimeError("direct failed"), None],
+        ) as fetch, patch.object(
+            updater, "resolve_release_tag", return_value="resolved"
+        ), patch("builtins.input", side_effect=AssertionError("unexpected prompt")):
+            self.assertEqual(
+                updater.obtain_release_tag(repo, remote, "0.50.0", mirror=mirror),
+                "resolved",
+            )
+        repo.remotes.create_anonymous.assert_called_once_with(
+            "https://gh-proxy.com/https://github.com/Comfy-Org/ComfyUI.git"
+        )
+        self.assertEqual(fetch.call_args_list[1].args, (mirror_remote, "0.50.0"))
+        remote.set_url.assert_not_called()
+
     def test_explicit_mirror_is_used_after_direct_failure_without_prompt(self):
         repo = MagicMock()
         remote = MagicMock()
