@@ -385,6 +385,8 @@ def _prepare_and_run_update(
     baseline_path: Path,
     *,
     preflight_only: bool = False,
+    proxy: str | None = None,
+    mirror: str | None = None,
 ) -> None:
     print(f"Current Portable Python: {python_exe}")
     print(f"ComfyUI target release: v{target_version}")
@@ -401,9 +403,13 @@ def _prepare_and_run_update(
             portable_root,
             target_version,
             state_dir / f".preflight-git-{uuid4().hex}",
+            proxy=proxy,
+            mirror=mirror,
         )
     else:
-        source_record = prepare_source_update(portable_root, target_version)
+        source_record = prepare_source_update(
+            portable_root, target_version, proxy=proxy, mirror=mirror
+        )
         requirements_text = _target_requirements_text(comfyui_dir, source_record)
     print(
         "Source preflight complete: "
@@ -581,6 +587,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--portable-root", type=Path, required=True)
     parser.add_argument("--version", required=True, help="Official ComfyUI release, e.g. 0.50.0")
     parser.add_argument("--preflight-only", action="store_true", help="Resolve and verify update/rollback artifacts without changing source or installed packages.")
+    network_group = parser.add_mutually_exclusive_group()
+    network_group.add_argument(
+        "--proxy", help="HTTP(S) proxy URL; its path must not end with '/' or '.git'."
+    )
+    network_group.add_argument(
+        "--mirror", help="GitHub mirror URL; its path must end with '/' or '.git'."
+    )
     parser.add_argument(
         "--manifest",
         type=Path,
@@ -597,6 +610,8 @@ def parse_args() -> argparse.Namespace:
 
 def run() -> int:
     args = parse_args()
+    from scripts.update_comfyui import validate_network_options
+    validate_network_options(args.proxy, args.mirror)
     portable_root, python_exe, comfyui_dir = _portable_paths(args.portable_root)
     manifest_path = args.manifest.expanduser().resolve()
     manifest = load_runtime_manifest(manifest_path)
@@ -629,6 +644,8 @@ def run() -> int:
         state_dir,
         baseline_path,
         preflight_only=args.preflight_only,
+        proxy=args.proxy,
+        mirror=args.mirror,
     )
     return 0
 
