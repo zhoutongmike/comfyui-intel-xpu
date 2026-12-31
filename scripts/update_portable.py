@@ -6,9 +6,11 @@ the transaction coordinator modify the ComfyUI worktree or Python environment.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import json
 import platform
 import subprocess
+import shutil
 import sys
 from datetime import datetime, timezone
 from importlib import metadata
@@ -470,6 +472,38 @@ def _remove_temporary_requirement_file(path: Path) -> None:
         ) from exc
 
 
+
+@contextmanager
+def _owned_transaction_preparation(
+    transaction_dir: Path,
+    journal_path: Path,
+    *,
+    preflight_only: bool,
+):
+    """Remove only this attempt's directory unless it contains durable output.
+
+    The journal is the authoritative boundary: once published, transaction
+    recovery owns the directory and its rollback artifacts. A completed
+    read-only preflight report is also a user-facing output and is retained.
+    """
+    try:
+        yield
+    finally:
+        if journal_path.exists():
+            return
+        if preflight_only and (transaction_dir / "preflight-report.json").is_file():
+            return
+        try:
+            shutil.rmtree(transaction_dir)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            print(
+                "Warning: could not clean this updater-owned preparation directory; "
+                f"it will be left for later cleanup: {transaction_dir} ({exc})"
+            )
+
+
 def _prepare_and_run_update(
     portable_root: Path,
     python_exe: Path,
@@ -528,177 +562,182 @@ def _prepare_and_run_update(
     _ensure_pip_connectivity(python_exe, pip_network)
 
     transaction_dir.mkdir(parents=True, exist_ok=False)
-
-    filtered_requirements, constraints_file, removed = write_requirement_plan(
-        requirements_text,
-        manifest_path,
-        staging_dir,
-    )
-    if removed:
-        print("Protected requirements omitted from upstream plan: " + ", ".join(removed))
-
-    dry_run = build_pip_dry_run_command(
-        python_exe, filtered_requirements, constraints_file, report_path, pip_network
-    )
-    _run_command(dry_run, label="Resolve target ComfyUI dependencies (dry-run)")
-    try:
-        report = json.loads(report_path.read_text(encoding="utf-8"))
-        if not isinstance(report, dict):
-            raise json.JSONDecodeError("pip report root must be an object", "", 0)
-        _write_sanitized_pip_report(report_path, report)
-    except (OSError, json.JSONDecodeError) as exc:
-        try:
-            report_path.unlink(missing_ok=True)
-        except OSError:
-            pass
-        raise RuntimeError("pip did not produce a valid, safely stored install report.") from exc
-
-    plan = build_transaction_plan_from_environment(
-        report,
-        managed_baseline=managed_baseline,
-    )
-    from scripts.transaction_preparation import validate_preparation_plan
-    if preflight_only and plan.get("rollback_blockers"):
-        report = {
-            "schema_version": 1, "mode": "preflight-only", "result": "blocked",
-            "source": {"current_version": source_record["old_version"], "target_version": source_record["target_version"], "current_commit": source_record["old_commit"], "target_commit": source_record["target_commit"]},
-            "installed_versions": plan.get("installed_versions", {}),
-            "planned_install": [
-                {**item, "artifact_url": sanitize_artifact_url(item["artifact_url"])}
-                for item in plan.get("install", [])
-            ],
-            "rollback_blockers": sorted(plan["rollback_blockers"]),
-            "target_wheels_verified": 0, "rollback_wheels_verified": 0,
-            "note": "No source checkout or Python package installation was performed.",
-        }
-        report_path = transaction_dir / "preflight-report.json"
-        report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        print("Preflight blocked by missing exact rollback provenance: " + ", ".join(report["rollback_blockers"]))
-        print(f"Preflight report: {report_path}")
-        return
-    validate_preparation_plan(plan, manifest)
-
-    target_requirements, rollback_requirements = write_artifact_requirement_files(
-        plan, manifest, staging_dir
-    )
-    target_dir.mkdir(parents=True, exist_ok=True)
-    rollback_dir.mkdir(parents=True, exist_ok=True)
-
-    try:
-        if plan["install"]:
-            _run_command(
-                build_pip_download_command(
-                    python_exe, target_requirements, target_dir, pip_network
-                ),
-                label="Download target dependency wheels",
-            )
-    finally:
-        # The exact report URLs are needed only until the target wheels have
-        # been downloaded. Never carry credential-bearing URLs into the journal.
-        _sanitize_plan_artifact_urls(plan)
-        _remove_temporary_requirement_file(target_requirements)
-
-    verified_targets = verify_install_artifacts(plan, target_dir)
-    print(f"Verified target wheels: {len(verified_targets)}")
-
-    if plan["rollback_requirements"]:
-        _run_command(
-            build_pip_download_command(python_exe, rollback_requirements, rollback_dir, pip_network),
-            label="Download exact rollback dependency wheels",
-        )
-    rollback_artifacts = verify_rollback_artifacts(
-        plan["rollback_requirements"],
-        rollback_dir,
-        _expected_rollback_hashes(plan),
-    )
-    print(f"Verified rollback wheels: {len(rollback_artifacts)}")
-
-    # Confirm that all pinned XPU components are still intact immediately
-    # before the transaction is allowed to mutate the source or environment.
-    installed_now = _installed_versions()
-    protected_errors = verify_installed_versions(manifest, installed_now)
-    if protected_errors:
-        raise RuntimeError(
-            "Protected XPU runtime changed during preparation: " + "; ".join(protected_errors)
-        )
-
-    if preflight_only:
-        report = {
-            "schema_version": 1, "mode": "preflight-only", "result": "ready",
-            "source": {"current_version": source_record["old_version"], "target_version": source_record["target_version"], "current_commit": source_record["old_commit"], "target_commit": source_record["target_commit"]},
-            "installed_versions": plan.get("installed_versions", {}),
-            "planned_install": plan.get("install", []), "rollback_blockers": [],
-            "target_wheels_verified": len(verified_targets),
-            "rollback_wheels_verified": len(rollback_artifacts),
-            "note": "No source checkout or Python package installation was performed.",
-        }
-        report_path = transaction_dir / "preflight-report.json"
-        report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        print("Preflight result: READY")
-        print(f"Preflight report: {report_path}")
-        return
-
-    source_ops = build_source_update_operations(
-        source_record,
-        expected_portable_root=portable_root,
-    )
-    dependency_adapter = DependencyTransactionAdapter(python_exe, target_dir)
-    rollback_callback = _rollback_callback(
-        python_exe, plan, rollback_requirements, rollback_dir, manifest
-    )
-
-    def dependency_install() -> None:
-        dependency_adapter.install(plan)
-
-    def verify() -> None:
-        source_ops.verify()
-        _verify_dependency_state(plan, manifest)
-        _run_command(
-            [str(python_exe), "-m", "pip", "check"],
-            label="Verify installed dependency consistency",
-        )
-
-    baseline_commit = None
-    if plan["install"]:
-        candidate = _build_baseline_candidate(
-            old_payload, plan, bundle_version="0.1.0"
-        )
-        baseline_commit = _build_baseline_commit(
-            baseline_path, old_payload, candidate
-        )
-
-    metadata_record = {
-        "source_update": source_record,
-        "portable_root": str(portable_root),
-        "target_version": target_version,
-        "manifest_path": str(manifest_path.resolve()),
-        "rollback_requirements_file": str(rollback_requirements.resolve()),
-        "rollback_artifact_dir": str(rollback_dir.resolve()),
-        "target_artifact_dir": str(target_dir.resolve()),
-    }
-
-    print(
-        f"Prepared transaction: {len(plan['install'])} package(s) to install, "
-        f"{len(plan['rollback_requirements'])} package(s) to restore on rollback."
-    )
-    outcome = run_transaction(
+    with _owned_transaction_preparation(
+        transaction_dir,
         transaction_dir / "journal.json",
-        plan,
-        source_update=source_ops.source_update,
-        dependency_install=dependency_install,
-        verify=verify,
-        rollback_dependencies=rollback_callback,
-        rollback_source=source_ops.rollback_source,
-        rollback_artifacts=rollback_artifacts,
-        metadata=metadata_record,
-        baseline_commit=baseline_commit,
-        expected_baseline_path=baseline_path if baseline_commit else None,
-    )
-    print(f"Update transaction result: {outcome}")
-    print(f"Transaction journal: {transaction_dir / 'journal.json'}")
-    print(f"Rollback branch: {source_record['backup_branch']}")
-    if outcome != "verified":
-        raise RuntimeError(f"Update did not reach the verified state: {outcome}")
+        preflight_only=preflight_only,
+    ):
+
+        filtered_requirements, constraints_file, removed = write_requirement_plan(
+            requirements_text,
+            manifest_path,
+            staging_dir,
+        )
+        if removed:
+            print("Protected requirements omitted from upstream plan: " + ", ".join(removed))
+
+        dry_run = build_pip_dry_run_command(
+            python_exe, filtered_requirements, constraints_file, report_path, pip_network
+        )
+        _run_command(dry_run, label="Resolve target ComfyUI dependencies (dry-run)")
+        try:
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+            if not isinstance(report, dict):
+                raise json.JSONDecodeError("pip report root must be an object", "", 0)
+            _write_sanitized_pip_report(report_path, report)
+        except (OSError, json.JSONDecodeError) as exc:
+            try:
+                report_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise RuntimeError("pip did not produce a valid, safely stored install report.") from exc
+
+        plan = build_transaction_plan_from_environment(
+            report,
+            managed_baseline=managed_baseline,
+        )
+        from scripts.transaction_preparation import validate_preparation_plan
+        if preflight_only and plan.get("rollback_blockers"):
+            report = {
+                "schema_version": 1, "mode": "preflight-only", "result": "blocked",
+                "source": {"current_version": source_record["old_version"], "target_version": source_record["target_version"], "current_commit": source_record["old_commit"], "target_commit": source_record["target_commit"]},
+                "installed_versions": plan.get("installed_versions", {}),
+                "planned_install": [
+                    {**item, "artifact_url": sanitize_artifact_url(item["artifact_url"])}
+                    for item in plan.get("install", [])
+                ],
+                "rollback_blockers": sorted(plan["rollback_blockers"]),
+                "target_wheels_verified": 0, "rollback_wheels_verified": 0,
+                "note": "No source checkout or Python package installation was performed.",
+            }
+            report_path = transaction_dir / "preflight-report.json"
+            report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            print("Preflight blocked by missing exact rollback provenance: " + ", ".join(report["rollback_blockers"]))
+            print(f"Preflight report: {report_path}")
+            return
+        validate_preparation_plan(plan, manifest)
+
+        target_requirements, rollback_requirements = write_artifact_requirement_files(
+            plan, manifest, staging_dir
+        )
+        target_dir.mkdir(parents=True, exist_ok=True)
+        rollback_dir.mkdir(parents=True, exist_ok=True)
+
+        try:
+            if plan["install"]:
+                _run_command(
+                    build_pip_download_command(
+                        python_exe, target_requirements, target_dir, pip_network
+                    ),
+                    label="Download target dependency wheels",
+                )
+        finally:
+            # The exact report URLs are needed only until the target wheels have
+            # been downloaded. Never carry credential-bearing URLs into the journal.
+            _sanitize_plan_artifact_urls(plan)
+            _remove_temporary_requirement_file(target_requirements)
+
+        verified_targets = verify_install_artifacts(plan, target_dir)
+        print(f"Verified target wheels: {len(verified_targets)}")
+
+        if plan["rollback_requirements"]:
+            _run_command(
+                build_pip_download_command(python_exe, rollback_requirements, rollback_dir, pip_network),
+                label="Download exact rollback dependency wheels",
+            )
+        rollback_artifacts = verify_rollback_artifacts(
+            plan["rollback_requirements"],
+            rollback_dir,
+            _expected_rollback_hashes(plan),
+        )
+        print(f"Verified rollback wheels: {len(rollback_artifacts)}")
+
+        # Confirm that all pinned XPU components are still intact immediately
+        # before the transaction is allowed to mutate the source or environment.
+        installed_now = _installed_versions()
+        protected_errors = verify_installed_versions(manifest, installed_now)
+        if protected_errors:
+            raise RuntimeError(
+                "Protected XPU runtime changed during preparation: " + "; ".join(protected_errors)
+            )
+
+        if preflight_only:
+            report = {
+                "schema_version": 1, "mode": "preflight-only", "result": "ready",
+                "source": {"current_version": source_record["old_version"], "target_version": source_record["target_version"], "current_commit": source_record["old_commit"], "target_commit": source_record["target_commit"]},
+                "installed_versions": plan.get("installed_versions", {}),
+                "planned_install": plan.get("install", []), "rollback_blockers": [],
+                "target_wheels_verified": len(verified_targets),
+                "rollback_wheels_verified": len(rollback_artifacts),
+                "note": "No source checkout or Python package installation was performed.",
+            }
+            report_path = transaction_dir / "preflight-report.json"
+            report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            print("Preflight result: READY")
+            print(f"Preflight report: {report_path}")
+            return
+
+        source_ops = build_source_update_operations(
+            source_record,
+            expected_portable_root=portable_root,
+        )
+        dependency_adapter = DependencyTransactionAdapter(python_exe, target_dir)
+        rollback_callback = _rollback_callback(
+            python_exe, plan, rollback_requirements, rollback_dir, manifest
+        )
+
+        def dependency_install() -> None:
+            dependency_adapter.install(plan)
+
+        def verify() -> None:
+            source_ops.verify()
+            _verify_dependency_state(plan, manifest)
+            _run_command(
+                [str(python_exe), "-m", "pip", "check"],
+                label="Verify installed dependency consistency",
+            )
+
+        baseline_commit = None
+        if plan["install"]:
+            candidate = _build_baseline_candidate(
+                old_payload, plan, bundle_version="0.1.0"
+            )
+            baseline_commit = _build_baseline_commit(
+                baseline_path, old_payload, candidate
+            )
+
+        metadata_record = {
+            "source_update": source_record,
+            "portable_root": str(portable_root),
+            "target_version": target_version,
+            "manifest_path": str(manifest_path.resolve()),
+            "rollback_requirements_file": str(rollback_requirements.resolve()),
+            "rollback_artifact_dir": str(rollback_dir.resolve()),
+            "target_artifact_dir": str(target_dir.resolve()),
+        }
+
+        print(
+            f"Prepared transaction: {len(plan['install'])} package(s) to install, "
+            f"{len(plan['rollback_requirements'])} package(s) to restore on rollback."
+        )
+        outcome = run_transaction(
+            transaction_dir / "journal.json",
+            plan,
+            source_update=source_ops.source_update,
+            dependency_install=dependency_install,
+            verify=verify,
+            rollback_dependencies=rollback_callback,
+            rollback_source=source_ops.rollback_source,
+            rollback_artifacts=rollback_artifacts,
+            metadata=metadata_record,
+            baseline_commit=baseline_commit,
+            expected_baseline_path=baseline_path if baseline_commit else None,
+        )
+        print(f"Update transaction result: {outcome}")
+        print(f"Transaction journal: {transaction_dir / 'journal.json'}")
+        print(f"Rollback branch: {source_record['backup_branch']}")
+        if outcome != "verified":
+            raise RuntimeError(f"Update did not reach the verified state: {outcome}")
 
 
 def parse_args() -> argparse.Namespace:
