@@ -77,6 +77,8 @@ def _looks_like_pip_network_failure(output: str) -> bool:
         "could not resolve", "network is unreachable", "remote end closed connection",
         "remotedisconnected", "could not fetch url", "tls/ssl",
         "sslerror", "certificate verify failed",
+        "winerror 10061", "winerror 10060", "winerror 11001",
+        "errno 111", "errno 113", "errno 101",
     )
     lowered = output.casefold()
     return any(marker in lowered for marker in markers)
