@@ -43,7 +43,7 @@ from scripts.source_update_adapter import (
 )
 from scripts.transaction_coordinator import recover_transaction, run_transaction
 from scripts.pip_network import PipNetworkConfig
-from scripts.update_comfyui import classify_pip_network_url, redact_url_credentials
+from scripts.update_comfyui import classify_pip_network_url, redact_url_credentials, sanitize_artifact_url
 from scripts.transaction_preparation import (
     build_pip_connectivity_command,
     build_pip_download_command,
@@ -436,7 +436,7 @@ def _sanitize_pip_report(report: dict) -> dict:
             safe_download_info = dict(download_info)
             url = safe_download_info.get("url")
             if isinstance(url, str):
-                safe_download_info["url"] = redact_url_credentials(url)
+                safe_download_info["url"] = sanitize_artifact_url(url)
             safe_entry["download_info"] = safe_download_info
         install.append(safe_entry)
     sanitized["install"] = install
@@ -448,7 +448,7 @@ def _sanitize_plan_artifact_urls(plan: dict) -> None:
     for item in plan.get("install", []):
         url = item.get("artifact_url")
         if isinstance(url, str):
-            item["artifact_url"] = redact_url_credentials(url)
+            item["artifact_url"] = sanitize_artifact_url(url)
 
 
 def _remove_temporary_requirement_file(path: Path) -> None:
@@ -559,7 +559,7 @@ def _prepare_and_run_update(
             "source": {"current_version": source_record["old_version"], "target_version": source_record["target_version"], "current_commit": source_record["old_commit"], "target_commit": source_record["target_commit"]},
             "installed_versions": plan.get("installed_versions", {}),
             "planned_install": [
-                {**item, "artifact_url": redact_url_credentials(item["artifact_url"])}
+                {**item, "artifact_url": sanitize_artifact_url(item["artifact_url"])}
                 for item in plan.get("install", [])
             ],
             "rollback_blockers": sorted(plan["rollback_blockers"]),

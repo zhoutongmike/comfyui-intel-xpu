@@ -13,7 +13,7 @@ import re
 import sys
 from datetime import datetime
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit, urlunsplit
 
 import pygit2
 
@@ -390,6 +390,14 @@ def classify_pip_network_url(value: str) -> str:
         raise RuntimeError("The supplied network URL must be a valid HTTP(S) URL.")
     return "index" if urlparse(value).path.endswith("/") else "proxy"
 
+
+
+def sanitize_artifact_url(url: str) -> str:
+    """Strip credential-bearing URL components while retaining the artifact location."""
+    parts = urlsplit(url)
+    # Remove user-info, query parameters, and fragments. Keep host, port and path.
+    host = parts.netloc.rsplit("@", 1)[-1]
+    return urlunsplit((parts.scheme, host, parts.path, "", ""))
 
 
 def redact_url_credentials(message: str) -> str:
