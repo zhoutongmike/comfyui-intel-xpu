@@ -489,19 +489,19 @@ def _owned_transaction_preparation(
     try:
         yield
     finally:
-        if journal_path.exists():
-            return
-        if preflight_only and (transaction_dir / "preflight-report.json").is_file():
-            return
-        try:
-            shutil.rmtree(transaction_dir)
-        except FileNotFoundError:
-            pass
-        except OSError as exc:
-            print(
-                "Warning: could not clean this updater-owned preparation directory; "
-                f"it will be left for later cleanup: {transaction_dir} ({exc})"
-            )
+        preserve_directory = journal_path.exists() or (
+            preflight_only and (transaction_dir / "preflight-report.json").is_file()
+        )
+        if not preserve_directory:
+            try:
+                shutil.rmtree(transaction_dir)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                print(
+                    "Warning: could not clean this updater-owned preparation directory; "
+                    f"it will be left for later cleanup: {transaction_dir} ({exc})"
+                )
 
 
 def _prepare_and_run_update(
