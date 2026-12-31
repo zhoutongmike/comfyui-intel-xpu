@@ -125,7 +125,12 @@ def cleanup_stale_scratch_directories(
             marker = candidate / SCRATCH_MARKER
             if marker.is_symlink() or not marker.is_file():
                 continue
-            ownership = json.loads(marker.read_text(encoding="utf-8"))
+            try:
+                ownership = json.loads(marker.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+                # An absent, unreadable, or malformed marker is not proof of
+                # ownership. Leave the directory untouched.
+                continue
             if (
                 not isinstance(ownership, dict)
                 or ownership.get("version") != SCRATCH_MARKER_VERSION
