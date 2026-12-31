@@ -79,7 +79,6 @@ class IsolatedFetchTests(unittest.TestCase):
                 network_fetch.fetch_release_tag(
                     repo, "0.50.0", timeout=5, scratch_parent=temp
                 )
-            # The assertion must run before TemporaryDirectory removes temp.
             self.assertEqual(list(Path(temp).iterdir()), [])
         repo.remotes.create_anonymous.assert_not_called()
 
@@ -133,8 +132,6 @@ class IsolatedFetchTests(unittest.TestCase):
                  patch.object(network_fetch.shutil, "copytree"), \
                  patch.object(network_fetch.shutil, "rmtree", side_effect=flaky_rmtree), \
                  patch.object(network_fetch.pygit2, "Oid", return_value=MagicMock()):
-                # The test focuses on cleanup retry; the repository mock supplies
-                # the imported commit wrapper.
                 repo.revparse_single.return_value.peel.return_value = MagicMock()
                 network_fetch.fetch_release_tag(
                     repo, "0.50.0", timeout=5, scratch_parent=temp
@@ -155,7 +152,6 @@ class IsolatedFetchTests(unittest.TestCase):
 
             self.assertEqual((cleaned, retained), (1, 0))
             self.assertFalse(stale.exists())
-
 
     def test_stale_cleanup_rejects_unmarked_and_wrong_marker_directories(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -195,7 +191,7 @@ class IsolatedFetchTests(unittest.TestCase):
                 return real_rmtree(path)
 
             with (
-                patch.object(network_fetch.os, "kill", side_effect=ProcessLookupError),
+                patch.object(network_fetch, "_process_is_alive", return_value=False),
                 patch.object(network_fetch.shutil, "rmtree", side_effect=flaky_rmtree),
             ):
                 cleaned, retained = network_fetch.cleanup_stale_scratch_directories(temp)
