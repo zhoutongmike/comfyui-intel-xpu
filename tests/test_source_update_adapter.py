@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 import pygit2
 
 from scripts.source_update_adapter import (
+    _cleanup_owned_preflight_scratch,
     SOURCE_METADATA_SCHEMA_VERSION,
     build_source_update_operations,
     validate_source_update_metadata,
@@ -161,6 +162,30 @@ class SourceUpdateAdapterTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "neither the recorded"):
                 ops.rollback_source()
             mocks["rollback"].assert_not_called()
+
+
+    def test_preflight_scratch_cleanup_removes_only_the_owned_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            owned = root / ".preflight-git-owned"
+            owned.mkdir()
+            (owned / "objects.git").mkdir()
+            unrelated = root / ".preflight-git-unrelated"
+            unrelated.mkdir()
+            _cleanup_owned_preflight_scratch(owned)
+            self.assertFalse(owned.exists())
+            self.assertTrue(unrelated.is_dir())
+
+    def test_preflight_scratch_cleanup_warns_and_leaves_locked_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            owned = Path(directory) / ".preflight-git-owned"
+            owned.mkdir()
+            with patch("shutil.rmtree", side_effect=PermissionError("locked")), \
+                 patch("builtins.print") as output:
+                _cleanup_owned_preflight_scratch(owned)
+            output.assert_called_once()
+            self.assertTrue(owned.is_dir())
+
 
 
 if __name__ == "__main__":
