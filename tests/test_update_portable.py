@@ -284,7 +284,7 @@ class PortableUpdaterOrchestrationTests(unittest.TestCase):
             }
             commands = []
 
-            def run_command(command, *, label):
+            def run_command(command, *, label, network_operation=False):
                 commands.append((command, label))
                 if label == "Resolve target ComfyUI dependencies (dry-run)":
                     transaction = next((state / "transactions").iterdir())
