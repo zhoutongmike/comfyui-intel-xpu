@@ -505,6 +505,39 @@ def _owned_transaction_preparation(
                 )
 
 
+def _prepare_source_stage(
+    portable_root: Path,
+    comfyui_dir: Path,
+    target_version: str,
+    state_dir: Path,
+    *,
+    preflight_only: bool,
+    proxy: str | None,
+    mirror: str | None,
+    pip_network: PipNetworkConfig,
+) -> tuple[dict, str]:
+    """Resolve and validate the target release without mutating user state."""
+    if preflight_only:
+        source_record, requirements_text = prepare_source_update_read_only(
+            portable_root,
+            target_version,
+            state_dir / f".preflight-git-{uuid4().hex}",
+            proxy=proxy,
+            mirror=mirror,
+            pip_network=pip_network,
+        )
+    else:
+        source_record = prepare_source_update(
+            portable_root, target_version, proxy=proxy, mirror=mirror,
+            pip_network=pip_network,
+        )
+        requirements_text = _target_requirements_text(comfyui_dir, source_record)
+    print(
+        "Source preflight complete: "
+        f"v{source_record['old_version']} -> v{source_record['target_version']}"
+    )
+    return source_record, requirements_text
+
 def _prepare_and_run_update(
     portable_root: Path,
     python_exe: Path,
@@ -531,26 +564,15 @@ def _prepare_and_run_update(
         else {}
     )
 
-    if preflight_only:
-        source_record, requirements_text = prepare_source_update_read_only(
-            portable_root,
-            target_version,
-            state_dir / f".preflight-git-{uuid4().hex}",
-            proxy=proxy,
-            mirror=mirror,
-            pip_network=pip_network,
-        )
-    else:
-        source_record = prepare_source_update(
-            portable_root, target_version, proxy=proxy, mirror=mirror,
-            pip_network=pip_network,
-        )
-        requirements_text = _target_requirements_text(comfyui_dir, source_record)
+    source_record, requirements_text = _prepare_source_stage(
+        portable_root, comfyui_dir, target_version, state_dir,
+        preflight_only=preflight_only, proxy=proxy, mirror=mirror,
+        pip_network=pip_network,
+    )
     print(
         "Source preflight complete: "
         f"v{source_record['old_version']} -> v{source_record['target_version']}"
     )
-
     transaction_id = (
         datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         + f"-{source_record['target_version'].replace('.', '-')}"
