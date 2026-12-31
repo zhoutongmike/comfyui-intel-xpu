@@ -489,10 +489,10 @@ class PortableUpdaterOrchestrationTests(unittest.TestCase):
     def test_unjournaled_preparation_failure_removes_only_owned_transaction_dir(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            owned = root / "transactions" / "attempt-1"
-            owned.mkdir(parents=True)
-            (owned / "staging").mkdir()
-            unrelated = root / "transactions" / "older"
+            transactions = root / "transactions"
+            transactions.mkdir()
+            owned = transactions / "attempt-1"
+            unrelated = transactions / "older"
             unrelated.mkdir()
             (unrelated / "journal.json").write_text("keep", encoding="utf-8")
 
@@ -500,6 +500,7 @@ class PortableUpdaterOrchestrationTests(unittest.TestCase):
                 with _owned_transaction_preparation(
                     owned, owned / "journal.json", preflight_only=False
                 ):
+                    (owned / "staging").mkdir()
                     (owned / "staging" / "partial.txt").write_text("partial", encoding="utf-8")
                     raise RuntimeError("injected failure")
 
@@ -509,7 +510,6 @@ class PortableUpdaterOrchestrationTests(unittest.TestCase):
     def test_journaled_preparation_directory_is_preserved_even_when_body_fails(self):
         with tempfile.TemporaryDirectory() as directory:
             owned = Path(directory) / "attempt"
-            owned.mkdir()
             journal = owned / "journal.json"
             with self.assertRaisesRegex(RuntimeError, "injected failure"):
                 with _owned_transaction_preparation(owned, journal, preflight_only=False):
@@ -520,7 +520,6 @@ class PortableUpdaterOrchestrationTests(unittest.TestCase):
     def test_successful_preflight_report_is_preserved(self):
         with tempfile.TemporaryDirectory() as directory:
             owned = Path(directory) / "attempt"
-            owned.mkdir()
             report = owned / "preflight-report.json"
             with _owned_transaction_preparation(
                 owned, owned / "journal.json", preflight_only=True
@@ -531,7 +530,6 @@ class PortableUpdaterOrchestrationTests(unittest.TestCase):
     def test_preflight_without_report_is_cleaned(self):
         with tempfile.TemporaryDirectory() as directory:
             owned = Path(directory) / "attempt"
-            owned.mkdir()
             with _owned_transaction_preparation(
                 owned, owned / "journal.json", preflight_only=True
             ):
@@ -541,7 +539,6 @@ class PortableUpdaterOrchestrationTests(unittest.TestCase):
     def test_cleanup_failure_warns_and_preserves_original_exception(self):
         with tempfile.TemporaryDirectory() as directory:
             owned = Path(directory) / "attempt"
-            owned.mkdir()
             with patch("scripts.update_portable.shutil.rmtree", side_effect=PermissionError("locked")), \
                  patch("builtins.print") as output:
                 with self.assertRaisesRegex(RuntimeError, "original failure"):
