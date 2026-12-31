@@ -14,6 +14,7 @@ from scripts.update_portable import (
     _expected_rollback_hashes,
     _rollback_callback,
     _prepare_source_stage,
+    _prepare_dependency_stage,
     parse_args,
     run,
 )
@@ -582,6 +583,44 @@ class PortableUpdaterOrchestrationTests(unittest.TestCase):
         prepare_mutating.assert_called_once()
         requirements.assert_called_once_with(Path("ComfyUI"), source)
         prepare_read_only.assert_not_called()
+
+
+    def test_dependency_stage_owns_and_cleans_directory_when_connectivity_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            state = root / "state"
+            source = {"target_version": "0.50.0"}
+            with patch("scripts.update_portable._ensure_pip_connectivity",
+                       side_effect=RuntimeError("network unavailable")), \
+                 patch("scripts.update_portable.datetime") as clock:
+                clock.now.return_value.strftime.return_value = "attempt"
+                with self.assertRaisesRegex(RuntimeError, "network unavailable"):
+                    with _prepare_dependency_stage(
+                        root / "python.exe", "0.50.0", root / "manifest.json", {},
+                        state, source, "requirements", {}, preflight_only=False,
+                        pip_network=PipNetworkConfig(),
+                    ):
+                        self.fail("dependency stage must not yield after probe failure")
+            self.assertFalse((state / "transactions" / "attempt-0-50-0").exists())
+
+    def test_dependency_stage_keeps_directory_alive_while_yielded(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            state = root / "state"
+            source = {"target_version": "0.50.0"}
+            with patch("scripts.update_portable._ensure_pip_connectivity"), \
+                 patch("scripts.update_portable.write_requirement_plan",
+                       side_effect=RuntimeError("stop after connectivity")), \
+                 patch("scripts.update_portable.datetime") as clock:
+                clock.now.return_value.strftime.return_value = "attempt"
+                with self.assertRaisesRegex(RuntimeError, "stop after connectivity"):
+                    with _prepare_dependency_stage(
+                        root / "python.exe", "0.50.0", root / "manifest.json", {},
+                        state, source, "requirements", {}, preflight_only=False,
+                        pip_network=PipNetworkConfig(),
+                    ):
+                        pass
+            self.assertFalse((state / "transactions" / "attempt-0-50-0").exists())
 
 
 if __name__ == "__main__":
