@@ -149,6 +149,7 @@ class PortableUpdaterOrchestrationTests(unittest.TestCase):
             self.assertEqual(
                 [label for _, label in commands],
                 [
+                    "Test PyPI connectivity",
                     "Resolve target ComfyUI dependencies (dry-run)",
                     "Download target dependency wheels",
                     "Download exact rollback dependency wheels",
@@ -244,7 +245,7 @@ class PortableUpdaterOrchestrationTests(unittest.TestCase):
 
             self.assertEqual(
                 [label for _, label in commands],
-                ["Resolve target ComfyUI dependencies (dry-run)"],
+                ["Test PyPI connectivity", "Resolve target ComfyUI dependencies (dry-run)"],
             )
             download.assert_not_called()
             verify_target.assert_not_called()
