@@ -77,6 +77,65 @@ class PortableUpdaterOrchestrationTests(unittest.TestCase):
                 prepare.call_args.kwargs["pip_network"], PipNetworkConfig()
             )
 
+    def test_run_holds_portable_lock_across_recovery_and_preparation(self):
+        from contextlib import contextmanager
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            args = Namespace(portable_root=root, version="0.51.0",
+                manifest=root / "manifest.json", state_dir=root / "state",
+                preflight_only=False, proxy=None, mirror=None)
+            events = []
+
+            @contextmanager
+            def tracked_lock(portable_root):
+                self.assertEqual(portable_root, root)
+                events.append("lock-enter")
+                try:
+                    yield
+                finally:
+                    events.append("lock-exit")
+
+            def recover(*_args):
+                events.append("recover")
+
+            def prepare(*_args, **_kwargs):
+                events.append("prepare")
+
+            with patch("scripts.update_portable.parse_args", return_value=args), \
+                 patch("scripts.update_portable._portable_paths",
+                       return_value=(root, root / "python.exe", root / "ComfyUI")), \
+                 patch("scripts.update_portable.load_runtime_manifest",
+                       return_value={"target": {"architecture": "x86_64", "python_abi": "cp313"}}), \
+                 patch("scripts.update_portable.updater_lock", side_effect=tracked_lock), \
+                 patch("scripts.update_portable._recover_pending_transactions", side_effect=recover), \
+                 patch("scripts.update_portable._prepare_and_run_update", side_effect=prepare):
+                self.assertEqual(run(), 0)
+
+            self.assertEqual(events, ["lock-enter", "recover", "prepare", "lock-exit"])
+
+    def test_run_does_not_recover_or_prepare_when_portable_lock_is_busy(self):
+        from scripts.transaction_coordinator import TransactionLockError
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            args = Namespace(portable_root=root, version="0.51.0",
+                manifest=root / "manifest.json", state_dir=root / "state",
+                preflight_only=False, proxy=None, mirror=None)
+            with patch("scripts.update_portable.parse_args", return_value=args), \
+                 patch("scripts.update_portable._portable_paths",
+                       return_value=(root, root / "python.exe", root / "ComfyUI")), \
+                 patch("scripts.update_portable.load_runtime_manifest",
+                       return_value={"target": {"architecture": "x86_64", "python_abi": "cp313"}}), \
+                 patch("scripts.update_portable.updater_lock",
+                       side_effect=TransactionLockError("busy")), \
+                 patch("scripts.update_portable._recover_pending_transactions") as recover, \
+                 patch("scripts.update_portable._prepare_and_run_update") as prepare:
+                with self.assertRaisesRegex(TransactionLockError, "busy"):
+                    run()
+            recover.assert_not_called()
+            prepare.assert_not_called()
+
     def test_preflight_ready_verifies_artifacts_without_mutating_source_or_environment(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
