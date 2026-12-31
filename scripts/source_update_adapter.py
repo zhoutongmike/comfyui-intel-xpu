@@ -270,6 +270,8 @@ def prepare_source_update_read_only(
         requirements_blob = None
         target_commit = None
         isolated_remote = None
+        if isolated is not None:
+            isolated.free()
         isolated = None
         gc.collect()
 
