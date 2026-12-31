@@ -95,8 +95,8 @@ class IsolatedFetchTests(unittest.TestCase):
                 stdout=json.dumps({"ok": True, "commit": "a" * 40}),
                 stderr="",
             )
-            with patch.object(network_fetch.subprocess, "run", return_value=completed), \\
-                 patch.object(network_fetch.shutil, "copytree") as copytree, \\
+            with patch.object(network_fetch.subprocess, "run", return_value=completed), \
+                 patch.object(network_fetch.shutil, "copytree") as copytree, \
                  patch.object(network_fetch.pygit2, "Oid", return_value=local_oid) as oid:
                 result = network_fetch.fetch_release_tag(
                     repo, "0.50.0", timeout=5, scratch_parent=temp
@@ -128,9 +128,9 @@ class IsolatedFetchTests(unittest.TestCase):
                 if calls["count"] < 3:
                     raise PermissionError("sharing violation")
                 return real_rmtree(path)
-            with patch.object(network_fetch.subprocess, "run", return_value=completed), \\
-                 patch.object(network_fetch.shutil, "copytree"), \\
-                 patch.object(network_fetch.shutil, "rmtree", side_effect=flaky_rmtree), \\
+            with patch.object(network_fetch.subprocess, "run", return_value=completed), \
+                 patch.object(network_fetch.shutil, "copytree"), \
+                 patch.object(network_fetch.shutil, "rmtree", side_effect=flaky_rmtree), \
                  patch.object(network_fetch.pygit2, "Oid", return_value=MagicMock()):
                 # The test focuses on cleanup retry; the repository mock supplies
                 # the imported commit wrapper.
