@@ -131,17 +131,28 @@ def fetch_release_tag(
                 + (f" {detail}" if detail else "")
             )
 
-        # Import from a local filesystem remote only after the remote fetch has
-        # completed. The target repository never participates in network I/O.
-        local_remote = repo.remotes.create_anonymous(str(bare_path))
+        # Copy the completed object database into the destination repository.
+        # A local libgit2 fetch may keep source pack files open on Windows even
+        # after dropping the Remote wrapper, preventing deterministic cleanup.
+        source_objects = bare_path / "objects"
+        destination_objects = Path(repo.path) / "objects"
+        destination_objects.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(source_objects, destination_objects, dirs_exist_ok=True)
+
+        tag_ref = f"refs/tags/v{version}"
+        tag_reference = repo.references.create(tag_ref, repo.revparse_single(tag_ref).id, force=True) if False else None
+        # Import the tag reference separately after its target object is present.
+        source_repo = pygit2.Repository(str(bare_path))
         try:
-            tag_ref = f"refs/tags/v{version}"
-            local_remote.fetch([f"+{tag_ref}:{tag_ref}"])
+            source_tag = source_repo.lookup_reference(tag_ref)
+            source_target = source_tag.target
+            repo.references.create(tag_ref, source_target, force=True)
         finally:
-            local_remote = None
+            source_tag = None
+            source_repo = None
             gc.collect()
 
-        tag_object = repo.revparse_single(f"refs/tags/v{version}")
+        tag_object = repo.revparse_single(tag_ref)
         return tag_object.peel(pygit2.Commit)
     finally:
         # libgit2 may retain Windows handles briefly; force collection before
