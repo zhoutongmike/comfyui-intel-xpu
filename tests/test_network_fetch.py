@@ -1,0 +1,144 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import MagicMock, patch
+
+from scripts import network_fetch, update_comfyui as updater
+
+
+class IsolatedFetchTests(unittest.TestCase):
+    def test_worker_sets_libgit2_timeouts_and_fetches_exact_tag(self):
+        fake_repo = MagicMock()
+        fake_remote = MagicMock()
+        fake_repo.remotes.create_anonymous.return_value = fake_remote
+        fake_repo.revparse_single.return_value.peel.return_value.id = "commit-id"
+
+        with patch.object(network_fetch.pygit2, "settings") as settings, \
+             patch.object(network_fetch.pygit2, "init_repository", return_value=fake_repo), \
+             patch.object(network_fetch, "print") as output:
+            result = network_fetch._worker_main([
+                "--worker", "--repository", "scratch.git",
+                "--remote-url", "https://example.invalid/repo.git",
+                "--version", "0.50.0",
+            ])
+
+        self.assertEqual(result, 0)
+        self.assertEqual(settings.server_connect_timeout, network_fetch.CONNECT_TIMEOUT_MS)
+        self.assertEqual(settings.server_timeout, network_fetch.SERVER_TIMEOUT_MS)
+        fake_remote.fetch.assert_called_once_with(
+            ["+refs/tags/v0.50.0:refs/tags/v0.50.0"], proxy=None
+        )
+        self.assertTrue(json.loads(output.call_args.args[0])["ok"])
+
+    def test_worker_redacts_credentials_on_failure(self):
+        fake_repo = MagicMock()
+        fake_remote = MagicMock()
+        fake_repo.remotes.create_anonymous.return_value = fake_remote
+        fake_remote.fetch.side_effect = RuntimeError(
+            "failed https://alice:secret@example.invalid/repo.git?token=private#fragment"
+        )
+        with patch.object(network_fetch.pygit2, "settings"), \
+             patch.object(network_fetch.pygit2, "init_repository", return_value=fake_repo), \
+             patch.object(network_fetch, "print") as output:
+            result = network_fetch._worker_main([
+                "--worker", "--repository", "scratch.git",
+                "--remote-url", "https://example.invalid/repo.git",
+                "--version", "0.50.0",
+            ])
+        self.assertEqual(result, 1)
+        payload = json.loads(output.call_args.args[0])
+        self.assertFalse(payload["ok"])
+        for secret in ("alice", "secret", "private", "fragment"):
+            self.assertNotIn(secret, payload["error"])
+
+    def test_fetch_timeout_is_bounded_and_scratch_is_removed(self):
+        repo = MagicMock()
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(network_fetch.subprocess, "run", side_effect=subprocess.TimeoutExpired("worker", 1)) as run:
+            with self.assertRaisesRegex(RuntimeError, "total time limit"):
+                network_fetch.fetch_release_tag(
+                    repo, "0.50.0", timeout=1, scratch_parent=temp
+                )
+            run.assert_called_once()
+            self.assertEqual(list(Path(temp).iterdir()), [])
+
+    def test_failed_worker_does_not_import_objects_into_target_repo(self):
+        repo = MagicMock()
+        completed = subprocess.CompletedProcess(
+            args=["worker"], returncode=1,
+            stdout=json.dumps({"ok": False, "error": "remote unavailable"}),
+            stderr="",
+        )
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(network_fetch.subprocess, "run", return_value=completed):
+            with self.assertRaisesRegex(RuntimeError, "remote unavailable"):
+                network_fetch.fetch_release_tag(
+                    repo, "0.50.0", timeout=5, scratch_parent=temp
+                )
+        repo.remotes.create_anonymous.assert_not_called()
+        self.assertEqual(list(Path(temp).iterdir()), [])
+
+    def test_success_imports_only_after_worker_success(self):
+        repo = MagicMock()
+        local_remote = MagicMock()
+        repo.remotes.create_anonymous.return_value = local_remote
+        completed = subprocess.CompletedProcess(
+            args=["worker"], returncode=0,
+            stdout=json.dumps({"ok": True, "commit": "a" * 40}),
+            stderr="",
+        )
+        commit = MagicMock()
+        repo.revparse_single.return_value.peel.return_value = commit
+        with tempfile.TemporaryDirectory() as temp, \
+             patch.object(network_fetch.subprocess, "run", return_value=completed):
+            result = network_fetch.fetch_release_tag(
+                repo, "0.50.0", timeout=5, scratch_parent=temp
+            )
+        self.assertIs(result, commit)
+        local_remote.fetch.assert_called_once_with(
+            ["+refs/tags/v0.50.0:refs/tags/v0.50.0"]
+        )
+        self.assertEqual(list(Path(temp).iterdir()), [])
+
+    def test_explicit_proxy_is_used_without_attempting_direct_fetch(self):
+        repo = MagicMock()
+        remote = MagicMock()
+        remote.url = network_fetch.OFFICIAL_REPOSITORY_URL
+        repo.remotes = MagicMock()
+        expected = object()
+        with patch.object(updater.network_fetch, "fetch_release_tag", return_value=expected) as fetch, \
+             patch.object(updater, "resolve_release_tag", return_value=expected):
+            result = updater.obtain_release_tag(
+                repo, remote, "0.50.0", proxy="http://127.0.0.1:8080"
+            )
+        self.assertIs(result, expected)
+        fetch.assert_called_once_with(
+            repo, "0.50.0",
+            remote_url=network_fetch.OFFICIAL_REPOSITORY_URL,
+            proxy="http://127.0.0.1:8080",
+        )
+
+    def test_explicit_mirror_is_used_without_attempting_direct_fetch(self):
+        repo = MagicMock()
+        remote = MagicMock()
+        expected = object()
+        mirror = "https://gh-proxy.example/"
+        with patch.object(updater.network_fetch, "fetch_release_tag", return_value=expected) as fetch, \
+             patch.object(updater, "resolve_release_tag", return_value=expected):
+            result = updater.obtain_release_tag(
+                repo, remote, "0.50.0", mirror=mirror
+            )
+        self.assertIs(result, expected)
+        fetch.assert_called_once_with(
+            repo, "0.50.0",
+            remote_url=updater.resolve_mirror_remote_url(mirror),
+            proxy=None,
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
