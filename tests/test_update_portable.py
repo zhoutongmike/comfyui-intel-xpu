@@ -16,6 +16,9 @@ from scripts.update_portable import (
     _prepare_source_stage,
     _prepare_source_stage_with_retry,
     _prepare_dependency_stage,
+    _prepare_dependency_stage_with_retry,
+    PipNetworkOperationError,
+    PipNetworkConfigurationCancelled,
     parse_args,
     run,
 )
@@ -623,6 +626,125 @@ class PortableUpdaterOrchestrationTests(unittest.TestCase):
                         pass
             self.assertFalse((state / "transactions" / "attempt-0-50-0").exists())
 
+
+    def test_dependency_stage_retry_repeats_only_dependency_preparation(self):
+        source = {"old_version": "0.50.0", "target_version": "0.51.0"}
+        prepared = {"preflight_only": True}
+        calls = []
+
+        @__import__("contextlib").contextmanager
+        def fake_stage(*args, **kwargs):
+            calls.append((args, kwargs))
+            if len(calls) == 1:
+                raise PipNetworkOperationError("pip download network failure")
+            yield prepared
+
+        with patch(
+            "scripts.update_portable._prepare_dependency_stage",
+            side_effect=fake_stage,
+        ) as stage:
+            with patch("builtins.input", return_value="Y") as prompt:
+                with _prepare_dependency_stage_with_retry(
+                    Path("python.exe"), "0.51.0", Path("manifest.json"), {},
+                    Path("state"), source, "requirements", {},
+                    preflight_only=False, pip_network=PipNetworkConfig(),
+                ) as result:
+                    self.assertIs(result, prepared)
+
+        self.assertEqual(stage.call_count, 2)
+        self.assertIs(calls[0][0][5], source)
+        self.assertIs(calls[1][0][5], source)
+        self.assertEqual(calls[0], calls[1])
+        prompt.assert_called_once()
+
+    def test_dependency_stage_retry_exit_does_not_retry(self):
+        source = {"old_version": "0.50.0", "target_version": "0.51.0"}
+
+        @__import__("contextlib").contextmanager
+        def failed_stage(*args, **kwargs):
+            raise PipNetworkOperationError("pip index connection refused")
+            yield  # pragma: no cover
+
+        with patch(
+            "scripts.update_portable._prepare_dependency_stage",
+            side_effect=failed_stage,
+        ) as stage:
+            with patch("builtins.input", return_value="N") as prompt:
+                with self.assertRaisesRegex(RuntimeError, "cancelled"):
+                    with _prepare_dependency_stage_with_retry(
+                        Path("python.exe"), "0.51.0", Path("manifest.json"), {},
+                        Path("state"), source, "requirements", {},
+                        preflight_only=False, pip_network=PipNetworkConfig(),
+                    ):
+                        self.fail("cancelled dependency stage must not yield")
+
+        stage.assert_called_once()
+        prompt.assert_called_once()
+
+    def test_dependency_stage_retry_does_not_retry_non_network_failure(self):
+        source = {"old_version": "0.50.0", "target_version": "0.51.0"}
+
+        @__import__("contextlib").contextmanager
+        def failed_stage(*args, **kwargs):
+            raise RuntimeError("invalid dependency plan")
+            yield  # pragma: no cover
+
+        with patch(
+            "scripts.update_portable._prepare_dependency_stage",
+            side_effect=failed_stage,
+        ) as stage:
+            with patch("builtins.input") as prompt:
+                with self.assertRaisesRegex(RuntimeError, "invalid dependency plan"):
+                    with _prepare_dependency_stage_with_retry(
+                        Path("python.exe"), "0.51.0", Path("manifest.json"), {},
+                        Path("state"), source, "requirements", {},
+                        preflight_only=False, pip_network=PipNetworkConfig(),
+                    ):
+                        self.fail("failed dependency stage must not yield")
+
+        stage.assert_called_once()
+        prompt.assert_not_called()
+
+    def test_dependency_configuration_cancellation_does_not_offer_stage_retry(self):
+        source = {"old_version": "0.50.0", "target_version": "0.51.0"}
+
+        @__import__("contextlib").contextmanager
+        def cancelled_stage(*args, **kwargs):
+            raise PipNetworkConfigurationCancelled("configuration cancelled")
+            yield  # pragma: no cover
+
+        with patch(
+            "scripts.update_portable._prepare_dependency_stage",
+            side_effect=cancelled_stage,
+        ) as stage:
+            with patch("builtins.input") as prompt:
+                with self.assertRaisesRegex(PipNetworkConfigurationCancelled, "cancelled"):
+                    with _prepare_dependency_stage_with_retry(
+                        Path("python.exe"), "0.51.0", Path("manifest.json"), {},
+                        Path("state"), source, "requirements", {},
+                        preflight_only=False, pip_network=PipNetworkConfig(),
+                    ):
+                        self.fail("cancelled configuration must not yield")
+
+        stage.assert_called_once()
+        prompt.assert_not_called()
+
+    def test_pip_network_error_classification_is_limited_to_network_failures(self):
+        from scripts.update_portable import _looks_like_pip_network_failure
+
+        self.assertTrue(_looks_like_pip_network_failure(
+            "ERROR: Could not fetch URL https://pypi.org/simple/pip/: "
+            "ConnectionError: HTTPSConnectionPool connection timed out"
+        ))
+        self.assertTrue(_looks_like_pip_network_failure(
+            "ProxyError: Cannot connect to proxy"
+        ))
+        self.assertFalse(_looks_like_pip_network_failure(
+            "ERROR: No matching distribution found for sample-package"
+        ))
+        self.assertFalse(_looks_like_pip_network_failure(
+            "ERROR: ResolutionImpossible"
+        ))
 
     def test_source_stage_retry_repeats_only_source_preparation(self):
         source = {"old_version": "0.50.0", "target_version": "0.51.0"}
