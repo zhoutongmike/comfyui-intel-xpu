@@ -146,34 +146,37 @@ def fetch_release_tag(
         shutil.copytree(source_objects, destination_objects, dirs_exist_ok=True)
 
         tag_ref = f"refs/tags/v{version}"
-        # Import the tag reference separately after its target object is present.
-        source_repo = pygit2.Repository(str(bare_path))
-        source_tag = None
-        try:
-            source_tag = source_repo.lookup_reference(tag_ref)
-            source_target = source_tag.target
-            repo.references.create(tag_ref, source_target, force=True)
-        finally:
-            source_tag = None
-            source_repo.free()
-            source_repo = None
-            gc.collect()
+        # The worker reports the exact commit OID. Avoid reopening the scratch
+        # repository in this process: libgit2 can retain pack-index handles on
+        # Windows even after Repository.free().
+        commit_oid = pygit2.Oid(hex=payload["commit"])
+        repo.references.create(tag_ref, commit_oid, force=True)
 
         tag_object = repo.revparse_single(tag_ref)
         result_commit = tag_object.peel(pygit2.Commit)
         tag_object = None
         return result_commit
     finally:
-        # libgit2 may retain Windows handles briefly; force collection before
-        # removing the scratch object database.
+        # Retry transient Windows sharing/AV locks. Cleanup failure must never
+        # turn a completed and imported fetch into a false network failure.
         gc.collect()
-        try:
-            shutil.rmtree(scratch)
-        except OSError as exc:
-            raise RuntimeError(
-                "The isolated Git fetch completed, but its temporary repository "
-                f"could not be removed: {scratch} ({exc})"
-            ) from None
+        cleanup_error = None
+        for attempt in range(6):
+            try:
+                shutil.rmtree(scratch)
+                cleanup_error = None
+                break
+            except OSError as exc:
+                cleanup_error = exc
+                if attempt < 5:
+                    import time
+                    time.sleep(0.2 * (2 ** attempt))
+        if cleanup_error is not None:
+            print(
+                "WARNING: fetched Git scratch directory could not be removed; "
+                f"it is safe to delete later: {scratch} ({cleanup_error})",
+                file=sys.stderr,
+            )
 
 
 if __name__ == "__main__":
