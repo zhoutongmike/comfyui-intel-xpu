@@ -532,10 +532,6 @@ def _prepare_source_stage(
             pip_network=pip_network,
         )
         requirements_text = _target_requirements_text(comfyui_dir, source_record)
-    print(
-        "Source preflight complete: "
-        f"v{source_record['old_version']} -> v{source_record['target_version']}"
-    )
     return source_record, requirements_text
 
 def _prepare_and_run_update(
