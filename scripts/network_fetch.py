@@ -26,7 +26,11 @@ FETCH_TIMEOUT_SECONDS = 180
 OFFICIAL_REPOSITORY_URL = "https://github.com/Comfy-Org/ComfyUI.git"
 SCRATCH_PREFIX = "comfyui-git-fetch-"
 SCRATCH_MARKER = ".comfyui-updater-owned"
-SCRATCH_MARKER_CONTENT = "ComfyUI updater isolated Git fetch scratch directory v1\\n"
+SCRATCH_MARKER_VERSION = 1
+
+
+def _scratch_marker_content() -> str:
+    return json.dumps({"version": SCRATCH_MARKER_VERSION, "pid": os.getpid()})
 
 
 def redact_error(message: str) -> str:
@@ -121,7 +125,25 @@ def cleanup_stale_scratch_directories(
             marker = candidate / SCRATCH_MARKER
             if marker.is_symlink() or not marker.is_file():
                 continue
-            if marker.read_text(encoding="utf-8") != SCRATCH_MARKER_CONTENT:
+            ownership = json.loads(marker.read_text(encoding="utf-8"))
+            if (
+                not isinstance(ownership, dict)
+                or ownership.get("version") != SCRATCH_MARKER_VERSION
+                or not isinstance(ownership.get("pid"), int)
+                or ownership["pid"] <= 0
+            ):
+                continue
+            owner_pid = ownership["pid"]
+            try:
+                os.kill(owner_pid, 0)
+            except ProcessLookupError:
+                pass
+            except PermissionError:
+                # The process exists but belongs to another security context.
+                continue
+            else:
+                # Never remove a scratch directory that may belong to a live
+                # concurrent updater process.
                 continue
             error = _remove_scratch_directory(candidate)
             if error is None:
@@ -161,7 +183,7 @@ def fetch_release_tag(
     cleanup_stale_scratch_directories(scratch_parent)
     scratch = Path(tempfile.mkdtemp(prefix=SCRATCH_PREFIX, dir=scratch_parent))
     marker = scratch / SCRATCH_MARKER
-    marker.write_text(SCRATCH_MARKER_CONTENT, encoding="utf-8")
+    marker.write_text(_scratch_marker_content(), encoding="utf-8")
     bare_path = scratch / "objects.git"
     command = [
         sys.executable,
