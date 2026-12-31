@@ -113,6 +113,35 @@ class IsolatedFetchTests(unittest.TestCase):
                 [p for p in Path(temp).iterdir() if p.name != "destination.git"], []
             )
 
+    def test_cleanup_retries_transient_windows_lock(self):
+        with tempfile.TemporaryDirectory() as temp:
+            repo = MagicMock()
+            repo.path = str(Path(temp) / "destination.git")
+            Path(repo.path, "objects").mkdir(parents=True)
+            completed = subprocess.CompletedProcess(
+                args=["worker"], returncode=0,
+                stdout=json.dumps({"ok": True, "commit": "a" * 40}),
+                stderr="",
+            )
+            real_rmtree = network_fetch.shutil.rmtree
+            calls = {"count": 0}
+            def flaky_rmtree(path):
+                calls["count"] += 1
+                if calls["count"] < 3:
+                    raise PermissionError("sharing violation")
+                return real_rmtree(path)
+            with patch.object(network_fetch.subprocess, "run", return_value=completed), \\
+                 patch.object(network_fetch.shutil, "copytree"), \\
+                 patch.object(network_fetch.shutil, "rmtree", side_effect=flaky_rmtree), \\
+                 patch.object(network_fetch.pygit2.Oid, "__new__", return_value=MagicMock()):
+                # The test focuses on cleanup retry; the repository mock supplies
+                # the imported commit wrapper.
+                repo.revparse_single.return_value.peel.return_value = MagicMock()
+                network_fetch.fetch_release_tag(
+                    repo, "0.50.0", timeout=5, scratch_parent=temp
+                )
+            self.assertEqual(calls["count"], 3)
+
     def test_fetch_tag_delegates_to_isolated_worker(self):
         repo = MagicMock()
         remote_url = "https://github.com/Comfy-Org/ComfyUI.git"
