@@ -1063,7 +1063,7 @@ with _transaction_lock(journal_path):
     os._exit(73)
 """
             child = subprocess.run(
-                [sys.executable, "-c", child_code, str(journal_path)],
+                [sys.executable, "-c", _project_child_code(child_code), str(journal_path)],
                 cwd=Path(__file__).resolve().parents[1],
                 capture_output=True,
                 text=True,
@@ -1249,7 +1249,7 @@ coordinator.recover_transaction(
 raise AssertionError("expected abrupt process exit")
 """
             child = subprocess.run(
-                [sys.executable, "-c", child_code, str(root)],
+                [sys.executable, "-c", _project_child_code(child_code), str(root)],
                 cwd=Path(__file__).resolve().parents[1],
                 capture_output=True,
                 text=True,
