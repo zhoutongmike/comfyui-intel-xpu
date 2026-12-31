@@ -44,6 +44,8 @@ def _worker_main(argv: list[str]) -> int:
 
     repo = None
     remote = None
+    obj = None
+    commit = None
     try:
         pygit2.settings.server_connect_timeout = CONNECT_TIMEOUT_MS
         pygit2.settings.server_timeout = SERVER_TIMEOUT_MS
@@ -60,6 +62,8 @@ def _worker_main(argv: list[str]) -> int:
         return 1
     finally:
         remote = None
+        obj = None
+        commit = None
         if repo is not None:
             repo.free()
         repo = None
@@ -156,7 +160,9 @@ def fetch_release_tag(
             gc.collect()
 
         tag_object = repo.revparse_single(tag_ref)
-        return tag_object.peel(pygit2.Commit)
+        result_commit = tag_object.peel(pygit2.Commit)
+        tag_object = None
+        return result_commit
     finally:
         # libgit2 may retain Windows handles briefly; force collection before
         # removing the scratch object database.
